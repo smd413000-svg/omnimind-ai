@@ -46,6 +46,10 @@ export function Workspace() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pricingOpen, setPricingOpen] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
+  const [videoSeed, setVideoSeed] = useState<{
+    prompt: string;
+    nonce: number;
+  } | null>(null);
 
   const openSettings = useCallback(() => {
     setMobileOpen(false);
@@ -129,6 +133,12 @@ export function Workspace() {
     setMobileOpen(false);
   }, []);
 
+  const recreateVideo = useCallback((prompt: string) => {
+    setVideoSeed({ prompt, nonce: Date.now() });
+    setMode("video");
+    setMobileOpen(false);
+  }, []);
+
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -192,6 +202,7 @@ export function Workspace() {
             onOpenMode={changeMode}
             onOpenSidebar={() => setMobileOpen(true)}
             onPersonaChange={changePersona}
+            onRecreateVideo={recreateVideo}
             onSelectChat={setActiveChatId}
             persona={persona}
             model={model}
@@ -231,6 +242,7 @@ export function Workspace() {
           <VideoStudio
             onOpenPricing={openPricing}
             onOpenSettings={openSettings}
+            seed={videoSeed}
           />
         </div>
 

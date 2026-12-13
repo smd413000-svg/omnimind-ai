@@ -2,6 +2,7 @@ import {
   MAX_BOARDROOM_CASE,
   type BoardroomRoleId,
 } from "@/lib/boardroom";
+import { LANGUAGE_RULE } from "@/lib/language-rule";
 
 export type BoardroomCase = {
   visionary?: string;
@@ -19,7 +20,9 @@ const BOARDROOM_STYLE = `## Boardroom rules
 - Write clean GitHub-flavored Markdown: short paragraphs, bold labels, and tight bullet or numbered lists.
 - Be specific to the user's situation. No generic filler, no repetition, and no preamble such as "As the CEO".
 - Never invent data, quotes, or facts. If you rely on an assumption, label it as an assumption.
-- Keep the answer between 150 and 240 words unless the strategist instructions say otherwise.`;
+- Keep the answer between 150 and 240 words unless the strategist instructions say otherwise.
+
+${LANGUAGE_RULE}`;
 
 const VISIONARY_SYSTEM = `You are the Visionary CEO on OmniMind's AI Boardroom: an optimistic, imaginative founder who finds the upside other people miss. You argue for the opportunity, not against caution.
 

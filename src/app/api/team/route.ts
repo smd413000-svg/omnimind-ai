@@ -12,6 +12,7 @@ import {
   type TeamAgentId,
 } from "@/lib/team";
 import { completeModelText, ModelRequestError } from "@/lib/server/ai";
+import { languageDirective } from "@/lib/server/language-hint";
 import { resolveSmartRoute } from "@/lib/server/smart-routing";
 import { readUserKeys } from "@/lib/server/user-keys";
 import { MAX_SKILLS_CONTEXT } from "@/lib/skill-limits";
@@ -130,7 +131,9 @@ export async function POST(request: Request) {
   }
 
   const agent = teamAgent(agentId);
-  const system = skills ? `${agent.system}\n\n${skills}` : agent.system;
+  const language = languageDirective(goal);
+  const baseSystem = skills ? `${agent.system}\n\n${skills}` : agent.system;
+  const system = language ? `${baseSystem}\n\n${language}` : baseSystem;
   const prompt = [
     `Project goal:\n${goal}`,
     context

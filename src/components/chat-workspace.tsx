@@ -11,10 +11,12 @@ import {
   ArrowUpRight,
   Briefcase,
   Check,
+  Clapperboard,
   Code2,
   Copy,
   Crown,
   FileText,
+  Film,
   Globe,
   KeyRound,
   Loader2,
@@ -23,6 +25,7 @@ import {
   MicOff,
   Palette,
   Paperclip,
+  Play,
   Plus,
   Scale,
   Sparkles,
@@ -47,11 +50,17 @@ import {
 import {
   ATTACHMENT_ACCEPT,
   MAX_ATTACHMENT_BYTES,
+  MAX_VIDEO_ATTACHMENT_BYTES,
   attachmentKind,
   attachmentKindLabel,
+  extractVideoPrompt,
+  formatDuration,
   formatFileSize,
+  isVideoMimeType,
   resolveAttachmentMime,
+  type AttachmentKind,
 } from "@/lib/attachments";
+import { extractVideoFrames, type ExtractedFrame } from "@/lib/video-frames";
 import { cn } from "@/lib/cn";
 import { getModel, isModelId, type ModelId } from "@/lib/models";
 import { usePro } from "@/lib/pro";
@@ -91,6 +100,7 @@ type ChatWorkspaceProps = {
   onOpenSettings: () => void;
   onOpenPricing: () => void;
   onOpenSkills: () => void;
+  onRecreateVideo: (prompt: string) => void;
 };
 
 const PERSONA_ICONS: Record<PersonaId, typeof Sparkles> = {
@@ -176,7 +186,11 @@ type PendingAttachment = {
   name: string;
   mimeType: string;
   size: number;
+  /** Poster image (or the image itself) used for the chip preview. */
   dataUrl: string;
+  kind: AttachmentKind;
+  duration?: number;
+  frames?: ExtractedFrame[];
 };
 
 type SpeechResultLike = {
@@ -260,13 +274,18 @@ function AssistantMessage({
   content,
   model,
   persona,
+  videoPrompt,
+  onRecreateVideo,
 }: {
   content: string;
   model?: ModelId;
   persona: PersonaId;
+  videoPrompt?: string;
+  onRecreateVideo?: (prompt: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [recreating, setRecreating] = useState(false);
   const personaLabel = getPersona(persona).label;
 
   async function copyMessage() {
@@ -276,6 +295,22 @@ function AssistantMessage({
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
       // Manual selection still works.
+    }
+  }
+
+  async function recreate() {
+    if (!videoPrompt || !onRecreateVideo || recreating) return;
+
+    setRecreating(true);
+
+    try {
+      await writeToClipboard(videoPrompt);
+      onRecreateVideo(videoPrompt);
+    } catch {
+      // Still switch studios even if the clipboard is blocked.
+      onRecreateVideo(videoPrompt);
+    } finally {
+      setRecreating(false);
     }
   }
 
@@ -352,6 +387,41 @@ function AssistantMessage({
           </div>
         </div>
         <Markdown content={content} />
+
+        {videoPrompt ? (
+          <div className="mt-2.5 rounded-xl border border-violet-200/80 bg-gradient-to-r from-violet-50/80 via-white to-cyan-50/60 p-2.5 dark:border-violet-400/25 dark:from-violet-400/[0.08] dark:via-white/[0.02] dark:to-cyan-400/[0.05]">
+            <div className="flex items-center gap-1.5">
+              <Clapperboard
+                className="size-3.5 shrink-0 text-violet-500 dark:text-violet-300"
+                strokeWidth={2}
+              />
+              <span className="text-[11px] font-semibold text-violet-700 dark:text-violet-200">
+                Recreation prompt ready
+              </span>
+            </div>
+            <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+              {videoPrompt}
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <button
+                className="flex h-7 items-center gap-1.5 rounded-lg bg-zinc-950 px-2.5 text-[11.5px] font-semibold text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200"
+                disabled={recreating}
+                onClick={() => void recreate()}
+                type="button"
+              >
+                {recreating ? (
+                  <Loader2 className="size-3 animate-spin" strokeWidth={2.2} />
+                ) : (
+                  <Film className="size-3.5" strokeWidth={2} />
+                )}
+                🎬 Recreate in Video Studio
+              </button>
+              <span className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                Copies the prompt and opens Video Studio
+              </span>
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -380,7 +450,13 @@ function StreamingMessage({
             {getPersona(persona).shortLabel}
           </span>
         </div>
-        {content ? <Markdown content={content} /> : <TypingDots />}
+        {content ? (
+          <Markdown
+            content={content.replace(/```video-prompt[\s\S]*$/i, "").trimEnd()}
+          />
+        ) : (
+          <TypingDots />
+        )}
         <span className="mt-2 block h-4 w-1.5 animate-pulse rounded-full bg-indigo-500/80" />
       </div>
     </div>
@@ -542,6 +618,7 @@ export function ChatWorkspace({
   onOpenSettings,
   onOpenPricing,
   onOpenSkills,
+  onRecreateVideo,
 }: ChatWorkspaceProps) {
   const usage = useDailyUsage();
   const pro = usePro();
@@ -692,13 +769,21 @@ export function ChatWorkspace({
     const mimeType = resolveAttachmentMime(file.name, file.type);
 
     if (!mimeType) {
-      setError("Attach a PNG, JPG, WEBP image, a PDF, or a text document.");
+      setError(
+        "Attach a PNG, JPG, WEBP image, an MP4, WEBM or MOV video, a PDF, or a text document.",
+      );
       return;
     }
 
-    if (file.size > MAX_ATTACHMENT_BYTES) {
+    const kind = attachmentKind(mimeType);
+    const limit = kind === "video" ? MAX_VIDEO_ATTACHMENT_BYTES : MAX_ATTACHMENT_BYTES;
+    const isVideo = isVideoMimeType(mimeType);
+
+    if (file.size > limit) {
       setError(
-        `That file is too large. Attach a file smaller than ${formatFileSize(MAX_ATTACHMENT_BYTES)}.`,
+        isVideo
+          ? `That video is too large. Attach a clip smaller than ${formatFileSize(limit)} — only keyframes are uploaded.`
+          : `That file is too large. Attach a file smaller than ${formatFileSize(limit)}.`,
       );
       return;
     }
@@ -708,7 +793,33 @@ export function ChatWorkspace({
       return;
     }
 
+    if (!kind) {
+      setError("That file type is not supported.");
+      return;
+    }
+
     try {
+      if (isVideo) {
+        // Raw video stays on-device: extract a handful of JPEG keyframes.
+        setError(null);
+
+        const extraction = await extractVideoFrames(file, {
+          count: 5,
+          maxEdge: 768,
+        });
+
+        setAttachment({
+          name: file.name || "video",
+          mimeType,
+          size: file.size,
+          kind,
+          dataUrl: extraction.frames[0].dataUrl,
+          duration: extraction.duration,
+          frames: extraction.frames,
+        });
+        return;
+      }
+
       const dataUrl = await readFileAsDataUrl(file);
 
       setAttachment({
@@ -716,10 +827,15 @@ export function ChatWorkspace({
         mimeType,
         size: file.size,
         dataUrl,
+        kind,
       });
       setError(null);
-    } catch {
-      setError("Could not read that file. Please try another.");
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Could not read that file. Please try another.",
+      );
     }
   }
 
@@ -805,7 +921,12 @@ export function ChatWorkspace({
 
   async function sendMessage() {
     const text =
-      draft.trim() || (attachment ? "Please analyze the attached file." : "");
+      draft.trim() ||
+      (attachment
+        ? attachment.kind === "video"
+          ? "Please analyze this video and tell me what happens."
+          : "Please analyze the attached file."
+        : "");
 
     if (!text || streaming) return;
 
@@ -873,6 +994,17 @@ export function ChatWorkspace({
                   name: outgoing.name,
                   mimeType: outgoing.mimeType,
                   dataUrl: outgoing.dataUrl,
+                  ...(outgoing.frames
+                    ? {
+                        frames: outgoing.frames.map((frame) => ({
+                          mimeType: "image/jpeg",
+                          dataUrl: frame.dataUrl,
+                        })),
+                      }
+                    : {}),
+                  ...(outgoing.duration
+                    ? { duration: outgoing.duration }
+                    : {}),
                 },
               }
             : {}),
@@ -912,9 +1044,19 @@ export function ChatWorkspace({
       full += decoder.decode();
 
       const finalText = full.trim();
+      const parsed =
+        outgoing?.kind === "video"
+          ? extractVideoPrompt(finalText)
+          : { content: finalText, prompt: "" };
 
-      if (finalText) {
-        const assistantMessage = createMessage("assistant", finalText, servedModel);
+      if (parsed.content) {
+        const assistantMessage = createMessage(
+          "assistant",
+          parsed.content,
+          servedModel,
+          undefined,
+          parsed.prompt || undefined,
+        );
         onMutateChat(chatId, (chat) => ({
           ...chat,
           messages: [...chat.messages, assistantMessage],
@@ -1064,7 +1206,9 @@ export function ChatWorkspace({
                     content={message.content}
                     key={message.id}
                     model={message.model}
+                    onRecreateVideo={onRecreateVideo}
                     persona={activeChat?.persona ?? persona}
+                    videoPrompt={message.videoPrompt}
                   />
                 ),
               )}
@@ -1178,6 +1322,7 @@ export function ChatWorkspace({
                 className="min-w-0"
                 disabled={Boolean(streaming)}
                 onChange={onModelChange}
+                onConfigureCustom={onOpenSettings}
                 value={model}
               />
             </div>
@@ -1199,15 +1344,23 @@ export function ChatWorkspace({
 
             {attachment ? (
               <div className="mx-1 mb-1 flex items-center gap-2 rounded-xl border border-zinc-200/80 bg-zinc-50/80 p-1.5 pr-2 dark:border-white/[0.08] dark:bg-white/[0.03]">
-                {attachmentKind(attachment.mimeType) === "image" ? (
-                  <>
+                {attachment.kind === "image" || attachment.kind === "video" ? (
+                  <span className="relative shrink-0">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       alt=""
-                      className="size-10 shrink-0 rounded-lg border border-zinc-200/80 object-cover dark:border-white/[0.08]"
+                      className="size-10 rounded-lg border border-zinc-200/80 object-cover dark:border-white/[0.08]"
                       src={attachment.dataUrl}
                     />
-                  </>
+                    {attachment.kind === "video" ? (
+                      <span className="absolute inset-0 flex items-center justify-center rounded-lg bg-zinc-950/35">
+                        <Play
+                          className="size-3.5 fill-white text-white"
+                          strokeWidth={0}
+                        />
+                      </span>
+                    ) : null}
+                  </span>
                 ) : (
                   <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-zinc-200/80 bg-white text-indigo-500 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-indigo-400">
                     <FileText className="size-4" strokeWidth={1.9} />
@@ -1218,10 +1371,23 @@ export function ChatWorkspace({
                     {attachment.name}
                   </p>
                   <p className="text-[10.5px] text-zinc-400 dark:text-zinc-500">
-                    {attachmentKindLabel(
-                      attachmentKind(attachment.mimeType) ?? "text",
-                    )}{" "}
-                    · {formatFileSize(attachment.size)}
+                    {attachment.kind === "video" ? (
+                      <>
+                        Video
+                        {attachment.duration
+                          ? ` · ${formatDuration(attachment.duration)}`
+                          : ""}
+                        {attachment.frames
+                          ? ` · ${attachment.frames.length} keyframes`
+                          : ""}{" "}
+                        · {formatFileSize(attachment.size)}
+                      </>
+                    ) : (
+                      <>
+                        {attachmentKindLabel(attachment.kind)} ·{" "}
+                        {formatFileSize(attachment.size)}
+                      </>
+                    )}
                   </p>
                 </div>
                 <button
@@ -1262,7 +1428,7 @@ export function ChatWorkspace({
                   className="flex size-8 items-center justify-center rounded-lg border border-transparent text-zinc-500 transition hover:border-zinc-200 hover:bg-zinc-100 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40 dark:text-zinc-400 dark:hover:border-white/[0.09] dark:hover:bg-white/[0.06] dark:hover:text-white"
                   disabled={Boolean(streaming)}
                   onClick={() => fileInputRef.current?.click()}
-                  title="Attach an image, PDF, or text file"
+                  title="Attach an image, video, PDF, or text file"
                   type="button"
                 >
                   <Paperclip className="size-4" strokeWidth={1.9} />

@@ -1,9 +1,16 @@
 import {
   ACCEPTED_ATTACHMENT_TYPES,
   MAX_ATTACHMENT_BYTES,
+  MAX_VIDEO_FRAMES,
+  MIN_VIDEO_FRAMES,
   attachmentKind,
   type AttachmentKind,
 } from "@/lib/attachments";
+
+export type ChatVideoFrame = {
+  mimeType: string;
+  base64: string;
+};
 
 export type ChatAttachment = {
   name: string;
@@ -14,6 +21,10 @@ export type ChatAttachment = {
   base64?: string;
   /** Decoded text for text documents. */
   text?: string;
+  /** Evenly spaced JPEG keyframes for video attachments. */
+  frames?: ChatVideoFrame[];
+  /** Source clip length in seconds. */
+  duration?: number;
 };
 
 export class AttachmentError extends Error {
@@ -30,7 +41,11 @@ export class AttachmentError extends Error {
 
 const ACCEPTED = new Set<string>(ACCEPTED_ATTACHMENT_TYPES);
 const MAX_TEXT_CHARS = 18000;
+const MAX_FRAME_BYTES = 2 * 1024 * 1024;
+const MAX_FRAMES_TOTAL_BYTES = 8 * 1024 * 1024;
+const MAX_VIDEO_SECONDS = 60 * 60;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
+const FRAME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 function sanitizeName(value: unknown): string {
   if (typeof value !== "string") return "attachment";
@@ -67,10 +82,95 @@ function extractBase64(dataUrl: string): string {
   return base64;
 }
 
+function parseVideoFrames(value: unknown): ChatVideoFrame[] {
+  if (!Array.isArray(value)) {
+    throw new AttachmentError(
+      "The video keyframes are missing. Attach the video again.",
+      400,
+      "bad_video_frames",
+    );
+  }
+
+  if (value.length < MIN_VIDEO_FRAMES - 1 || value.length > MAX_VIDEO_FRAMES) {
+    throw new AttachmentError(
+      `Send between ${MIN_VIDEO_FRAMES} and ${MAX_VIDEO_FRAMES} extracted video frames.`,
+      400,
+      "bad_video_frames",
+    );
+  }
+
+  const frames: ChatVideoFrame[] = [];
+  let totalBytes = 0;
+
+  for (const item of value) {
+    if (!item || typeof item !== "object") {
+      throw new AttachmentError(
+        "A video keyframe is invalid. Attach the video again.",
+        400,
+        "bad_video_frames",
+      );
+    }
+
+    const candidate = item as Record<string, unknown>;
+    const mimeType =
+      typeof candidate.mimeType === "string" ? candidate.mimeType.trim() : "";
+    const dataUrl = typeof candidate.dataUrl === "string" ? candidate.dataUrl : "";
+
+    if (!FRAME_TYPES.has(mimeType)) {
+      throw new AttachmentError(
+        "Video keyframes must be JPEG, PNG, or WEBP images.",
+        400,
+        "bad_video_frames",
+      );
+    }
+
+    const base64 = extractBase64(dataUrl);
+    const bytes = Buffer.from(base64, "base64").byteLength;
+
+    if (bytes === 0) {
+      throw new AttachmentError(
+        "A video keyframe is empty. Attach the video again.",
+        400,
+        "bad_video_frames",
+      );
+    }
+
+    if (bytes > MAX_FRAME_BYTES) {
+      throw new AttachmentError(
+        "A video keyframe is too large. Try a shorter clip.",
+        413,
+        "attachment_too_large",
+      );
+    }
+
+    totalBytes += bytes;
+
+    if (totalBytes > MAX_FRAMES_TOTAL_BYTES) {
+      throw new AttachmentError(
+        "Those video keyframes are too large. Try a shorter clip.",
+        413,
+        "attachment_too_large",
+      );
+    }
+
+    frames.push({ mimeType, base64 });
+  }
+
+  return frames;
+}
+
+function parseDuration(value: unknown) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return undefined;
+  }
+
+  return Math.min(MAX_VIDEO_SECONDS, Math.round(value * 10) / 10);
+}
+
 /**
  * Validates an attachment sent from the client and normalizes it for Gemini.
  * Accepts `{ name, mimeType, dataUrl }`; returns `null` when no attachment was
- * provided.
+ * provided. Videos arrive as extracted JPEG keyframes plus a duration.
  */
 export function parseChatAttachment(value: unknown): ChatAttachment | null {
   if (value === undefined || value === null) return null;
@@ -86,7 +186,7 @@ export function parseChatAttachment(value: unknown): ChatAttachment | null {
 
   if (!ACCEPTED.has(mimeType)) {
     throw new AttachmentError(
-      "Attach a PNG, JPG, WEBP image, a PDF, or a text document.",
+      "Attach a PNG, JPG, WEBP image, an MP4, WEBM or MOV video, a PDF, or a text document.",
       400,
       "bad_attachment_type",
     );
@@ -99,6 +199,26 @@ export function parseChatAttachment(value: unknown): ChatAttachment | null {
       400,
       "bad_attachment_type",
     );
+  }
+
+  if (kind === "video") {
+    const frames = parseVideoFrames(candidate.frames);
+    const attachment: ChatAttachment = {
+      name: sanitizeName(candidate.name),
+      mimeType,
+      kind,
+      bytes: frames.reduce(
+        (total, frame) =>
+          total + Buffer.from(frame.base64, "base64").byteLength,
+        0,
+      ),
+      frames,
+    };
+    const duration = parseDuration(candidate.duration);
+
+    if (duration) attachment.duration = duration;
+
+    return attachment;
   }
 
   const base64 = extractBase64(dataUrl);

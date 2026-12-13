@@ -162,7 +162,7 @@ export function Sidebar({
     <aside
       aria-label="Workspace navigation"
       className={cn(
-        "fixed inset-y-0 left-0 z-50 flex h-dvh w-[284px] flex-col overflow-y-auto border-r border-zinc-200/70 bg-[#fbfbf9] text-zinc-900 transition-[transform,width] duration-300 dark:border-white/[0.07] dark:bg-[#0b0c10] dark:text-zinc-100",
+        "fixed inset-y-0 left-0 z-50 flex h-dvh w-[284px] flex-col overflow-hidden border-r border-zinc-200/70 bg-[#fbfbf9] text-zinc-900 transition-[transform,width] duration-300 dark:border-white/[0.07] dark:bg-[#0b0c10] dark:text-zinc-100",
         "lg:static lg:z-auto lg:translate-x-0",
         mobileOpen ? "translate-x-0" : "-translate-x-full",
         collapsed ? "lg:w-[84px]" : "lg:w-[284px]",
@@ -170,7 +170,7 @@ export function Sidebar({
     >
       <div
         className={cn(
-          "flex items-center gap-2.5 px-3.5 pb-3 pt-4",
+          "flex shrink-0 items-center gap-2.5 px-3.5 pb-3 pt-4",
           collapsed && "lg:justify-center lg:px-2",
         )}
       >
@@ -222,7 +222,8 @@ export function Sidebar({
         </button>
       </div>
 
-      <div className={cn("px-3 pb-2", collapsed && "lg:px-2")}>
+      <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto">
+        <div className={cn("px-3 pb-2", collapsed && "lg:px-2")}>
         <button
           className={cn(
             "flex h-10 w-full items-center gap-2 rounded-xl bg-zinc-950 px-3 text-[13px] font-semibold text-white shadow-[0_10px_24px_-14px_rgba(24,24,27,0.8)] transition hover:bg-zinc-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200",
@@ -317,7 +318,7 @@ export function Sidebar({
 
       <div
         className={cn(
-          "flex min-h-0 flex-1 flex-col px-2",
+          "flex flex-col px-2",
           collapsed && "lg:hidden",
         )}
       >
@@ -332,7 +333,7 @@ export function Sidebar({
           ) : null}
         </div>
 
-        <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto pb-2">
+        <div className="pb-2">
           {chats.length === 0 ? (
             <p className="px-2 py-3 text-[12px] leading-relaxed text-zinc-400 dark:text-zinc-500">
               No chats yet. Ask anything to start one.
@@ -426,9 +427,11 @@ export function Sidebar({
         </div>
       </div>
 
+      </div>
+
       <div
         className={cn(
-          "mt-auto border-t border-zinc-200/70 p-3 dark:border-white/[0.07]",
+          "max-h-[calc(100dvh-5rem)] shrink-0 overflow-y-auto border-t border-zinc-200/70 p-3 dark:border-white/[0.07]",
           collapsed && "lg:px-2",
         )}
       >

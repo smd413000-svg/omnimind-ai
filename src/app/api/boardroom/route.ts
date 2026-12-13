@@ -12,6 +12,7 @@ import {
   buildBoardroomPrompt,
 } from "@/lib/server/boardroom";
 import { createChatStream, ModelRequestError } from "@/lib/server/ai";
+import { languageDirective } from "@/lib/server/language-hint";
 import { resolveSmartRoute } from "@/lib/server/smart-routing";
 import { readUserKeys, type UserApiKeys } from "@/lib/server/user-keys";
 
@@ -90,6 +91,8 @@ async function startRoleStream({
   const spec = BOARDROOM_SPECS[role];
   const route = modelId === "omnimind" ? resolveSmartRoute(topic) : null;
   const candidates: ModelId[] = route ? route.order : [modelId];
+  const language = languageDirective(topic);
+  const system = language ? `${spec.system}\n\n${language}` : spec.system;
   const prompt = buildBoardroomPrompt({ role, topic, visionary, skeptic });
   let lastError: unknown = null;
 
@@ -104,7 +107,7 @@ async function startRoleStream({
       try {
         const iterable = await createChatStream({
           modelId: candidate,
-          system: spec.system,
+          system,
           messages: [{ role: "user", content: prompt }],
           temperature: spec.temperature,
           maxTokens: spec.maxTokens,

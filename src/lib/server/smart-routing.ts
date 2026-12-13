@@ -46,21 +46,21 @@ export function resolveSmartRoute(text: string): SmartRoute {
     return {
       kind: "code",
       label: `Groq · ${CODE_SIGNALS}`,
-      order: ["groq", "gemini", "openrouter"],
+      order: ["groq", "qwen", "gemini", "muse", "nemotron"],
     };
   }
 
   if (score(CREATIVE_PATTERNS, sample) > 0) {
     return {
       kind: "creative",
-      label: `OpenRouter · ${CREATIVE_SIGNALS}`,
-      order: ["openrouter", "gemini", "groq"],
+      label: `Muse Ember · ${CREATIVE_SIGNALS}`,
+      order: ["muse", "nemotron", "gemini", "groq"],
     };
   }
 
   return {
     kind: "general",
     label: "Gemini · general and research",
-    order: ["gemini", "groq", "openrouter"],
+    order: ["gemini", "muse", "nemotron", "groq"],
   };
 }

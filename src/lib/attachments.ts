@@ -1,6 +1,12 @@
-export type AttachmentKind = "image" | "pdf" | "text";
+export type AttachmentKind = "image" | "pdf" | "text" | "video";
 
 export const MAX_ATTACHMENT_BYTES = 6 * 1024 * 1024;
+/** Raw video files stay local; only keyframes are uploaded, so this can be generous. */
+export const MAX_VIDEO_ATTACHMENT_BYTES = 60 * 1024 * 1024;
+
+/** Frames extracted from a video before sending it to Gemini Vision. */
+export const MIN_VIDEO_FRAMES = 4;
+export const MAX_VIDEO_FRAMES = 6;
 
 export const ACCEPTED_ATTACHMENT_TYPES = [
   "image/png",
@@ -11,6 +17,15 @@ export const ACCEPTED_ATTACHMENT_TYPES = [
   "text/markdown",
   "text/csv",
   "application/json",
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+] as const;
+
+export const VIDEO_MIME_TYPES = [
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
 ] as const;
 
 export const ATTACHMENT_ACCEPT = [
@@ -25,7 +40,14 @@ export const ATTACHMENT_ACCEPT = [
   ".markdown",
   ".csv",
   ".json",
+  ".mp4",
+  ".webm",
+  ".mov",
 ].join(",");
+
+export function isVideoMimeType(mimeType: string) {
+  return (VIDEO_MIME_TYPES as readonly string[]).includes(mimeType);
+}
 
 export function attachmentKind(mimeType: string): AttachmentKind | null {
   if (
@@ -35,6 +57,8 @@ export function attachmentKind(mimeType: string): AttachmentKind | null {
   ) {
     return "image";
   }
+
+  if (isVideoMimeType(mimeType)) return "video";
 
   if (mimeType === "application/pdf") return "pdf";
 
@@ -61,6 +85,10 @@ const EXTENSION_TYPES: Record<string, string> = {
   markdown: "text/markdown",
   csv: "text/csv",
   json: "application/json",
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
 };
 
 /**
@@ -79,6 +107,7 @@ export function resolveAttachmentMime(name: string, type: string): string | null
 export function attachmentKindLabel(kind: AttachmentKind) {
   if (kind === "image") return "Image";
   if (kind === "pdf") return "PDF document";
+  if (kind === "video") return "Video · analyzed frames";
 
   return "Text document";
 }
@@ -88,4 +117,30 @@ export function formatFileSize(bytes: number) {
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
 
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function formatDuration(seconds: number) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "0:00";
+
+  const total = Math.round(seconds);
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+
+  return `${minutes}:${String(rest).padStart(2, "0")}`;
+}
+
+/** Extracts the hidden ```video-prompt block the model returns for recreations. */
+export function extractVideoPrompt(content: string) {
+  const block = /```video-prompt[^\n]*\n([\s\S]*?)(```|$)/i.exec(content);
+
+  if (!block) return { content, prompt: "" };
+
+  const prompt = block[1].replace(/\s+/g, " ").trim().slice(0, 400);
+  const cleaned = `${content.slice(0, block.index)}${content.slice(
+    block.index + block[0].length,
+  )}`
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  return { content: cleaned, prompt };
 }

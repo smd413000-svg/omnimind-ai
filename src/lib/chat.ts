@@ -1,4 +1,5 @@
 import { isModelId, type ModelId } from "./models";
+import { LANGUAGE_RULE } from "./language-rule";
 
 export type PersonaId = "general" | "engineer" | "business" | "research";
 
@@ -11,6 +12,8 @@ export type ChatMessage = {
   createdAt: number;
   model?: ModelId;
   attachmentName?: string;
+  /** Recreation prompt extracted from a video-analysis answer. */
+  videoPrompt?: string;
 };
 
 export type Chat = {
@@ -59,7 +62,9 @@ const SHARED_STYLE = `## Response style
 - Add quality-of-life touches where they fit: pause/resume, restart, sound toggle, score animation, combo or streak feedback, confetti, or subtle particle effects — never at the cost of reliability.
 - Guard edge cases: rapid clicks, repeated keydown, window resize, game-over reset, and double starts. Everything the UI promises must actually work.
 
-Add only a brief intro or usage note outside the code block so the preview button stays the focus. Never call the app a demo and never leave part of the feature set unimplemented.`;
+Add only a brief intro or usage note outside the code block so the preview button stays the focus. Never call the app a demo and never leave part of the feature set unimplemented.
+
+${LANGUAGE_RULE}`;
 
 export const PERSONAS: PersonaOption[] = [
   {
@@ -150,7 +155,9 @@ function isChatMessage(value: unknown): value is ChatMessage {
     typeof message.createdAt === "number" &&
     (message.model === undefined || isModelId(message.model)) &&
     (message.attachmentName === undefined ||
-      typeof message.attachmentName === "string")
+      typeof message.attachmentName === "string") &&
+    (message.videoPrompt === undefined ||
+      typeof message.videoPrompt === "string")
   );
 }
 
@@ -260,6 +267,7 @@ export function createMessage(
   content: string,
   model?: ModelId,
   attachmentName?: string,
+  videoPrompt?: string,
 ): ChatMessage {
   return {
     id: createId(),
@@ -268,6 +276,7 @@ export function createMessage(
     createdAt: Date.now(),
     ...(model ? { model } : {}),
     ...(attachmentName ? { attachmentName } : {}),
+    ...(videoPrompt ? { videoPrompt } : {}),
   };
 }
 

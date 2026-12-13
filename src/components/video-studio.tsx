@@ -11,6 +11,7 @@ import {
   Crown,
   Download,
   Film,
+  ImagePlus,
   KeyRound,
   Loader2,
   MoveHorizontal,
@@ -24,6 +25,8 @@ import {
   Sparkles,
   Timer,
   TriangleAlert,
+  Upload,
+  Video,
   Volume2,
   VolumeX,
   WandSparkles,
@@ -31,6 +34,7 @@ import {
   ZoomIn,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { formatDuration, formatFileSize } from "@/lib/attachments";
 import { canUseFree, consumeUsage, usageLimitMessage, useDailyUsage } from "@/lib/usage";
 import { userKeyHeaders } from "@/lib/user-keys";
 import {
@@ -44,6 +48,7 @@ import {
   recordCanvasWithAudio,
   recordVideoWithAudio,
 } from "@/lib/video-export";
+import { extractVideoKeyFrame, downscaleImageFile } from "@/lib/video-frames";
 import {
   buildCinemaPrompt,
   CAMERA_MOVEMENTS,
@@ -81,6 +86,31 @@ const VIDEO_RETRY_DELAY_SECONDS = 3;
 const MOTION_SCENE_SECONDS = 6;
 /** Statuses the free GPU uses when its queue is full or rate limited. */
 const BUSY_STATUSES = new Set([429, 502, 503, 504]);
+/** Reference media stays on-device; only a compressed keyframe is analyzed. */
+const REFERENCE_ACCEPT =
+  "image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime,.png,.jpg,.jpeg,.webp,.mp4,.webm,.mov";
+const MAX_REFERENCE_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_REFERENCE_VIDEO_BYTES = 80 * 1024 * 1024;
+
+type ReferenceMedia = {
+  kind: "image" | "video";
+  name: string;
+  size: number;
+  /** Object URL for the uploaded image or video. */
+  url: string;
+  /** Extracted keyframe data URL for video references. */
+  frameUrl?: string;
+  duration?: number;
+  width?: number;
+  height?: number;
+  description: string;
+  analyzing: boolean;
+  error: string | null;
+};
+
+const IMAGE_REFERENCE_PROMPT = `Describe this reference image for cinematic video generation. Reply with one dense paragraph of at most 90 words covering: main subject, setting, action, lighting, color palette, lens and depth of field, and overall mood. No preamble, no bullet list.`;
+
+const VIDEO_REFERENCE_PROMPT = `These images are keyframes from a reference video. Reply with exactly one single-line English text-to-video prompt of at most 320 characters that recreates the same visual style and action: subject, setting, motion, camera movement, lighting, palette, and mood. No preamble, no quotes.`;
 
 function waitForRetry(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
@@ -307,9 +337,11 @@ function EnhancerSwitch({
 export function VideoStudio({
   onOpenSettings,
   onOpenPricing,
+  seed,
 }: {
   onOpenSettings: () => void;
   onOpenPricing: () => void;
+  seed?: { prompt: string; nonce: number } | null;
 }) {
   const usage = useDailyUsage();
   const videoLimitReached = !usage.unlimited && usage.remaining.video <= 0;
@@ -335,13 +367,18 @@ export function VideoStudio({
   const [autoPlay, setAutoPlay] = useState(true);
   const [loop, setLoop] = useState(true);
   const [soundOn, setSoundOn] = useState(true);
+  const [reference, setReference] = useState<ReferenceMedia | null>(null);
+  const [referenceDrag, setReferenceDrag] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const ambientRef = useRef<AmbientEngine | null>(null);
   const phaseRef = useRef<GeneratePhase>("idle");
   const renderStartedRef = useRef<number>(0);
+  const referenceInputRef = useRef<HTMLInputElement>(null);
+  const referenceRef = useRef<ReferenceMedia | null>(null);
+  const analysisRef = useRef<AbortController | null>(null);
 
-  const enhanceKey = `${prompt.trim()}|${camera}`;
+  const enhanceKey = `${prompt.trim()}|${camera}|${reference?.description.trim() ?? ""}`;
   const freshEnhanced =
     enhanced && enhanced.key === enhanceKey ? enhanced : null;
 
@@ -366,6 +403,217 @@ export function VideoStudio({
   useEffect(() => {
     return () => ambientRef.current?.dispose();
   }, []);
+
+  useEffect(() => {
+    referenceRef.current = reference;
+  }, [reference]);
+
+  useEffect(() => {
+    return () => {
+      analysisRef.current?.abort();
+
+      const current = referenceRef.current;
+
+      if (current?.url.startsWith("blob:")) URL.revokeObjectURL(current.url);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!seed) return;
+
+    setPrompt(seed.prompt.slice(0, MAX_VIDEO_PROMPT_LENGTH));
+    setEnhanced(null);
+    setError(null);
+    setErrorPrompt(null);
+  }, [seed]);
+
+  function disposeReference(media: ReferenceMedia | null) {
+    if (media?.url.startsWith("blob:")) URL.revokeObjectURL(media.url);
+  }
+
+  async function analyzeReference(
+    controller: AbortController,
+    media: ReferenceMedia,
+  ) {
+    try {
+      const instruction =
+        media.kind === "video"
+          ? `${VIDEO_REFERENCE_PROMPT}\n\nThis keyframe is from a ${
+              media.duration ? `${media.duration.toFixed(1)}s` : "short"
+            } reference video.`
+          : IMAGE_REFERENCE_PROMPT;
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...userKeyHeaders() },
+        body: JSON.stringify({
+          model: "gemini",
+          persona: "general",
+          messages: [{ role: "user", content: instruction }],
+          attachment: {
+            name: media.kind === "video" ? "reference-keyframe.jpg" : "reference.jpg",
+            mimeType: "image/jpeg",
+            dataUrl: media.frameUrl,
+          },
+        }),
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        throw new Error(
+          "Reference analysis is unavailable right now. You can still generate with your prompt.",
+        );
+      }
+
+      const raw = await response.text();
+      const description = raw
+        .trim()
+        .replace(/^```[a-z-]*\s*/i, "")
+        .replace(/```$/i, "")
+        .replace(/^["'`]+|["'`]+$/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      if (!description) {
+        throw new Error("The reference could not be described. Try a clearer frame.");
+      }
+
+      if (analysisRef.current !== controller) return;
+
+      setReference((current) =>
+        current && current.url === media.url
+          ? { ...current, description, analyzing: false, error: null }
+          : current,
+      );
+      setPrompt((current) =>
+        media.kind === "video" || !current.trim()
+          ? description.slice(0, MAX_VIDEO_PROMPT_LENGTH)
+          : current,
+      );
+    } catch (cause) {
+      if (cause instanceof DOMException && cause.name === "AbortError") return;
+      if (analysisRef.current !== controller) return;
+
+      setReference((current) =>
+        current && current.url === media.url
+          ? {
+              ...current,
+              analyzing: false,
+              error:
+                cause instanceof Error
+                  ? cause.message
+                  : "Reference analysis failed. You can still generate normally.",
+            }
+          : current,
+      );
+    }
+  }
+
+  async function handleReferenceFile(file: File | undefined) {
+    if (!file) return;
+
+    const name = file.name.toLowerCase();
+    const isImage =
+      file.type.startsWith("image/") || /\.(png|jpe?g|webp)$/.test(name);
+    const isVideo =
+      file.type.startsWith("video/") || /\.(mp4|webm|mov|m4v)$/.test(name);
+
+    if (!isImage && !isVideo) {
+      setError("Reference must be a PNG, JPG, or WEBP image, or an MP4, WEBM, or MOV video.");
+      return;
+    }
+
+    if (file.size === 0) {
+      setError("That reference file is empty.");
+      return;
+    }
+
+    if (isImage && file.size > MAX_REFERENCE_IMAGE_BYTES) {
+      setError("That reference image is too large. Keep it under 12 MB.");
+      return;
+    }
+
+    if (isVideo && file.size > MAX_REFERENCE_VIDEO_BYTES) {
+      setError("That reference video is too large. Keep it under 80 MB.");
+      return;
+    }
+
+    analysisRef.current?.abort();
+
+    const controller = new AbortController();
+
+    analysisRef.current = controller;
+
+    try {
+      if (isVideo) {
+        const keyframe = await extractVideoKeyFrame(file, {
+          at: 0.2,
+          maxEdge: 1024,
+        });
+
+        if (controller.signal.aborted) return;
+
+        disposeReference(referenceRef.current);
+
+        const media: ReferenceMedia = {
+          kind: "video",
+          name: file.name || "reference.mp4",
+          size: file.size,
+          url: URL.createObjectURL(file),
+          frameUrl: keyframe.dataUrl,
+          duration: keyframe.duration,
+          width: keyframe.width,
+          height: keyframe.height,
+          description: "",
+          analyzing: true,
+          error: null,
+        };
+
+        setReference(media);
+        setError(null);
+        void analyzeReference(controller, media);
+        return;
+      }
+
+      disposeReference(referenceRef.current);
+
+      const analysisUrl = await downscaleImageFile(file, {
+        maxEdge: 1024,
+        quality: 0.75,
+      });
+
+      if (controller.signal.aborted) return;
+
+      const media: ReferenceMedia = {
+        kind: "image",
+        name: file.name || "reference.png",
+        size: file.size,
+        url: URL.createObjectURL(file),
+        frameUrl: analysisUrl,
+        description: "",
+        analyzing: true,
+        error: null,
+      };
+
+      setReference(media);
+      setError(null);
+      void analyzeReference(controller, media);
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Could not read that reference. Try another file.",
+      );
+    }
+  }
+
+  function removeReference() {
+    analysisRef.current?.abort();
+    analysisRef.current = null;
+    disposeReference(reference);
+    setReference(null);
+
+    if (referenceInputRef.current) referenceInputRef.current.value = "";
+  }
 
   useEffect(() => {
     if (!isLoading) return;
@@ -422,8 +670,40 @@ export function VideoStudio({
     engine.setMuted(!soundOn);
   }, [soundOn]);
 
-  const directorPrompt = freshEnhanced?.prompt ?? buildCinemaPrompt(prompt, camera);
   const enhancerLabel = freshEnhanced?.model ?? "Local director";
+  const referenceDescription = reference?.description.trim() ?? "";
+
+  /**
+   * Reference analysis is appended to the user's text so the visual base is
+   * encoded into the generation prompt even on text-only video backends. The
+   * result is clamped to the API limit.
+   */
+  function composeScene(base: string) {
+    const trimmedBase = base.trim();
+
+    if (!referenceDescription) {
+      return trimmedBase.slice(0, MAX_VIDEO_PROMPT_LENGTH);
+    }
+
+    // The reference description is already the prompt when it seeded the
+    // textarea; don't append it twice.
+    if (trimmedBase.startsWith(referenceDescription.slice(0, 60))) {
+      return trimmedBase.slice(0, MAX_VIDEO_PROMPT_LENGTH);
+    }
+
+    return [trimmedBase, referenceDescription]
+      .filter(Boolean)
+      .join(". ")
+      .replace(/\.\s*\./g, ".")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, MAX_VIDEO_PROMPT_LENGTH);
+  }
+
+  // Shown in the director panel and copied by "Copy": includes the reference.
+  const directorPrompt = composeScene(
+    freshEnhanced?.prompt ?? buildCinemaPrompt(prompt, camera),
+  );
 
   const displayAspect = useMemo(
     () => getVideoAspect(video?.aspect ?? aspect),
@@ -444,6 +724,8 @@ export function VideoStudio({
       setErrorPrompt(null);
       return;
     }
+
+    const scene = composeScene(trimmed);
 
     abortRef.current?.abort();
 
@@ -474,7 +756,7 @@ export function VideoStudio({
           const enhanceResponse = await fetch("/api/video/enhance", {
             method: "POST",
             headers: { "Content-Type": "application/json", ...userKeyHeaders() },
-            body: JSON.stringify({ prompt: trimmed, camera }),
+            body: JSON.stringify({ prompt: scene, camera }),
             signal: controller.signal,
           });
 
@@ -495,7 +777,7 @@ export function VideoStudio({
                   ? payload.model.trim()
                   : "AI director";
               setEnhanced({
-                key: `${trimmed}|${camera}`,
+                key: `${trimmed}|${camera}|${referenceDescription}`,
                 prompt: finalPrompt,
                 model: enhancer,
               });
@@ -535,7 +817,7 @@ export function VideoStudio({
           method: "POST",
           headers: { "Content-Type": "application/json", ...userKeyHeaders() },
           body: JSON.stringify({
-            prompt: trimmed,
+            prompt: scene,
             camera,
             aspect,
             duration: VIDEO_DURATION_SECONDS,
@@ -593,7 +875,7 @@ export function VideoStudio({
 
         setError(message);
         setErrorPrompt(
-          serverPrompt || finalPrompt || buildCinemaPrompt(trimmed, camera),
+          serverPrompt || finalPrompt || buildCinemaPrompt(scene, camera),
         );
         setIsLoading(false);
         return;
@@ -647,7 +929,7 @@ export function VideoStudio({
           ? cause.message
           : "Video generation failed. Please try again.",
       );
-      setErrorPrompt(finalPrompt || buildCinemaPrompt(trimmed, camera));
+      setErrorPrompt(finalPrompt || buildCinemaPrompt(scene, camera));
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
@@ -770,53 +1052,68 @@ export function VideoStudio({
     const width = portrait ? 720 : 1280;
     const height = portrait ? 1280 : 720;
     const motionAudio = audio === "none" ? "cinematic" : audio;
+    const motionScene = composeScene(trimmed);
     const imagePrompt = (
       errorPrompt ||
       directorPrompt ||
-      buildCinemaPrompt(trimmed, camera)
+      buildCinemaPrompt(motionScene, camera)
     ).slice(0, 1100);
+    // The uploaded reference (or its extracted keyframe) becomes the animated
+    // plate, so the fallback renders the exact media the user chose.
+    const referencePlate =
+      reference?.kind === "image"
+        ? reference.url
+        : reference?.kind === "video"
+          ? reference.frameUrl
+          : null;
 
     let imageUrl: string | null = null;
+    let generatedImage = false;
 
     try {
-      const imageResponse = await fetch("/api/image", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...userKeyHeaders() },
-        body: JSON.stringify({
-          prompt: imagePrompt,
-          width,
-          height,
-          seed: createVideoSeed(),
-        }),
-        signal: controller.signal,
-      });
+      if (referencePlate) {
+        imageUrl = referencePlate;
+      } else {
+        const imageResponse = await fetch("/api/image", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...userKeyHeaders() },
+          body: JSON.stringify({
+            prompt: imagePrompt,
+            width,
+            height,
+            seed: createVideoSeed(),
+          }),
+          signal: controller.signal,
+        });
 
-      if (!imageResponse.ok) {
-        let message =
-          "Could not generate the still frame for your motion scene. Please try again.";
+        if (!imageResponse.ok) {
+          let message =
+            "Could not generate the still frame for your motion scene. Please try again.";
 
-        try {
-          const payload: unknown = await imageResponse.json();
+          try {
+            const payload: unknown = await imageResponse.json();
 
-          if (payload && typeof payload === "object") {
-            const candidate = payload as { error?: unknown };
+            if (payload && typeof payload === "object") {
+              const candidate = payload as { error?: unknown };
 
-            if (typeof candidate.error === "string") message = candidate.error;
+              if (typeof candidate.error === "string") message = candidate.error;
+            }
+          } catch {
+            // Keep the default message.
           }
-        } catch {
-          // Keep the default message.
+
+          throw new Error(message);
         }
 
-        throw new Error(message);
+        const imageBlob = await imageResponse.blob();
+
+        if (!imageBlob.type.startsWith("image/")) {
+          throw new Error("The image provider returned an unexpected response.");
+        }
+
+        imageUrl = URL.createObjectURL(imageBlob);
+        generatedImage = true;
       }
-
-      const imageBlob = await imageResponse.blob();
-
-      if (!imageBlob.type.startsWith("image/")) {
-        throw new Error("The image provider returned an unexpected response.");
-      }
-
-      imageUrl = URL.createObjectURL(imageBlob);
 
       const image = new Image();
 
@@ -825,14 +1122,24 @@ export function VideoStudio({
       await new Promise<void>((resolve, reject) => {
         image.onload = () => resolve();
         image.onerror = () =>
-          reject(new Error("Could not prepare the AI image for animation."));
+          reject(
+            new Error(
+              referencePlate
+                ? "Could not prepare that reference for animation. Try a different file."
+                : "Could not prepare the AI image for animation.",
+            ),
+          );
         image.src = imageUrl as string;
       });
 
       if (controller.signal.aborted) return;
 
       if (!image.naturalWidth || !image.naturalHeight) {
-        throw new Error("The AI image came back empty. Please try again.");
+        throw new Error(
+          referencePlate
+            ? "That reference came back empty. Try a different file."
+            : "The AI image came back empty. Please try again.",
+        );
       }
 
       const engine = getAmbient();
@@ -897,7 +1204,7 @@ export function VideoStudio({
           : "Could not generate the motion scene. Please try again.",
       );
     } finally {
-      if (imageUrl) URL.revokeObjectURL(imageUrl);
+      if (generatedImage && imageUrl) URL.revokeObjectURL(imageUrl);
 
       if (abortRef.current === controller) abortRef.current = null;
 
@@ -1056,6 +1363,143 @@ export function VideoStudio({
                     </button>
                   ))}
                 </div>
+              </div>
+
+              <div>
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 text-[14px] font-semibold tracking-[-0.01em] text-zinc-700 dark:text-zinc-200">
+                    <ImagePlus className="size-3.5" strokeWidth={1.9} />
+                    Reference media
+                  </span>
+                  <span className="rounded-full border border-zinc-200/80 bg-zinc-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-zinc-400 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-500">
+                    Optional
+                  </span>
+                </div>
+
+                <input
+                  accept={REFERENCE_ACCEPT}
+                  className="hidden"
+                  onChange={(event) => {
+                    void handleReferenceFile(event.target.files?.[0]);
+                    event.target.value = "";
+                  }}
+                  ref={referenceInputRef}
+                  type="file"
+                />
+
+                {reference ? (
+                  <div className="rounded-xl border border-zinc-200/90 bg-white p-2.5 dark:border-white/[0.08] dark:bg-white/[0.03]">
+                    <div className="flex items-start gap-2.5">
+                      <span className="relative shrink-0">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          alt="Reference preview"
+                          className="h-16 w-16 rounded-lg border border-zinc-200/80 object-cover dark:border-white/[0.08]"
+                          src={
+                            reference.kind === "image"
+                              ? reference.url
+                              : reference.frameUrl
+                          }
+                        />
+                        {reference.kind === "video" ? (
+                          <span className="absolute inset-0 flex items-center justify-center rounded-lg bg-zinc-950/35">
+                            <Play
+                              className="size-4 fill-white text-white"
+                              strokeWidth={0}
+                            />
+                          </span>
+                        ) : null}
+                      </span>
+
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[12.5px] font-semibold text-zinc-800 dark:text-zinc-100">
+                          {reference.name}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {reference.kind === "video" ? "Reference video" : "Reference image"}
+                          {reference.duration
+                            ? ` · ${formatDuration(reference.duration)}`
+                            : ""}{" "}
+                          · {formatFileSize(reference.size)}
+                        </p>
+
+                        {reference.analyzing ? (
+                          <p className="mt-1.5 flex items-center gap-1.5 text-[11px] font-medium text-violet-600 dark:text-violet-300">
+                            <Loader2 className="size-3 animate-spin" strokeWidth={2.2} />
+                            Reading the look with Gemini Vision…
+                          </p>
+                        ) : reference.error ? (
+                          <p className="mt-1.5 text-[11px] leading-4 text-amber-600 dark:text-amber-400">
+                            {reference.error}
+                          </p>
+                        ) : (
+                          <p className="mt-1.5 line-clamp-2 text-[11px] leading-4 text-zinc-500 dark:text-zinc-400">
+                            {reference.description}
+                          </p>
+                        )}
+                      </div>
+
+                      <button
+                        aria-label="Remove reference"
+                        className="flex size-7 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-200/70 hover:text-zinc-800 dark:hover:bg-white/[0.08] dark:hover:text-white"
+                        onClick={removeReference}
+                        type="button"
+                      >
+                        <X className="size-3.5" strokeWidth={2} />
+                      </button>
+                    </div>
+
+                    {reference.kind === "video" && !reference.analyzing && !reference.error ? (
+                      <p className="mt-2 flex items-center gap-1.5 rounded-lg bg-cyan-50/70 px-2 py-1.5 text-[10.5px] leading-4 text-cyan-700 dark:bg-cyan-400/[0.08] dark:text-cyan-300">
+                        <Sparkles className="size-3 shrink-0" strokeWidth={2} />
+                        Prompt seeded from the reference style. Tweak it, then generate.
+                      </p>
+                    ) : null}
+                  </div>
+                ) : (
+                  <button
+                    className={cn(
+                      "flex w-full flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed px-3 py-5 text-center transition",
+                      referenceDrag
+                        ? "border-cyan-400 bg-cyan-50/70 dark:border-cyan-400/60 dark:bg-cyan-400/[0.06]"
+                        : "border-zinc-300/90 bg-zinc-50/50 hover:border-cyan-300 hover:bg-cyan-50/40 dark:border-white/[0.12] dark:bg-white/[0.02] dark:hover:border-cyan-400/40 dark:hover:bg-cyan-400/[0.04]",
+                    )}
+                    onClick={() => referenceInputRef.current?.click()}
+                    onDragEnter={(event) => {
+                      event.preventDefault();
+                      setReferenceDrag(true);
+                    }}
+                    onDragLeave={(event) => {
+                      event.preventDefault();
+                      if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                        return;
+                      }
+                      setReferenceDrag(false);
+                    }}
+                    onDragOver={(event) => {
+                      event.preventDefault();
+                      setReferenceDrag(true);
+                    }}
+                    onDrop={(event) => {
+                      event.preventDefault();
+                      setReferenceDrag(false);
+                      void handleReferenceFile(event.dataTransfer.files?.[0]);
+                    }}
+                    type="button"
+                  >
+                    <span className="flex size-8 items-center justify-center rounded-lg border border-zinc-200/80 bg-white text-cyan-600 dark:border-white/[0.1] dark:bg-white/[0.05] dark:text-cyan-300">
+                      <Upload className="size-4" strokeWidth={1.9} />
+                    </span>
+                    <span className="text-[12.5px] font-semibold text-zinc-700 dark:text-zinc-200">
+                      Drop a reference or browse
+                    </span>
+                    <span className="text-[11px] leading-4 text-zinc-500 dark:text-zinc-400">
+                      Image: PNG, JPG, WEBP · Video: MP4, WEBM, MOV
+                      <br />
+                      Image-to-video and style recreation both work.
+                    </span>
+                  </button>
+                )}
               </div>
 
               <div className="flex items-center gap-3 rounded-xl border border-zinc-200/90 bg-gradient-to-r from-violet-50/50 via-white/40 to-cyan-50/40 px-3.5 py-3 dark:border-white/[0.08] dark:from-violet-400/[0.05] dark:via-white/[0.015] dark:to-cyan-400/[0.05]">
@@ -1419,7 +1863,9 @@ export function VideoStudio({
                               className="size-3.5"
                               strokeWidth={2}
                             />
-                            Generate Instant AI Motion Scene
+                            {reference
+                              ? "Animate Reference with AI Motion"
+                              : "Generate Instant AI Motion Scene"}
                           </>
                         )}
                       </button>
@@ -1435,15 +1881,16 @@ export function VideoStudio({
                             />
                           </div>
                           <p className="mt-1.5 text-[10.5px] font-medium leading-relaxed text-red-500/80 dark:text-red-300/70">
-                            Creating an HD still, then animating it with Ken
-                            Burns motion and your soundtrack.
+                            {reference
+                              ? "Animating your reference with cinematic Ken Burns motion and your soundtrack."
+                              : "Creating an HD still, then animating it with Ken Burns motion and your soundtrack."}
                           </p>
                         </div>
                       ) : (
                         <p className="mt-1.5 text-[10.5px] font-medium leading-relaxed text-red-500/80 dark:text-red-300/70">
-                          GPU still busy? Generate an HD AI still, animate it
-                          with a smooth Ken Burns move, and download it with
-                          sound.
+                          {reference
+                            ? "GPU still busy? Animate your uploaded reference with a smooth Ken Burns move and download it with sound."
+                            : "GPU still busy? Generate an HD AI still, animate it with a smooth Ken Burns move, and download it with sound."}
                         </p>
                       )}
                     </div>

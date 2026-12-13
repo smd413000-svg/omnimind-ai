@@ -19,6 +19,7 @@ import {
   parseChatAttachment,
   type ChatAttachment,
 } from "@/lib/server/chat-attachments";
+import { languageDirective } from "@/lib/server/language-hint";
 import { readUserKeys } from "@/lib/server/user-keys";
 import { MAX_SKILLS_CONTEXT } from "@/lib/skill-limits";
 
@@ -107,7 +108,7 @@ export async function POST(request: Request) {
 
   if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
     return errorResponse(
-      "That upload is too large. Attach a file smaller than 6 MB.",
+      "That upload is too large. Attach a file smaller than 6 MB, or a shorter video.",
       413,
       "payload_too_large",
     );
@@ -160,15 +161,27 @@ export async function POST(request: Request) {
     typeof body.skills === "string"
       ? body.skills.trim().slice(0, MAX_SKILLS_CONTEXT)
       : "";
-  const system = skills ? `${persona.system}\n\n${skills}` : persona.system;
+  const lastUserMessage =
+    [...messages].reverse().find((message) => message.role === "user")?.content ??
+    "";
+  const language = languageDirective(lastUserMessage);
+  const baseSystem = skills ? `${persona.system}\n\n${skills}` : persona.system;
+  const videoGuidance =
+    attachment?.kind === "video"
+      ? `## Video analysis
+The user attached a real video, delivered to you as evenly spaced keyframes in chronological order.
+- Study the frames together: subjects, setting, action, camera movement, lighting, color grade, lens feel, pacing, and any text or brands.
+- Answer the user's actual question about the video: summarize events, identify objects or people, explain what happens, or answer research questions. Be specific and reference the order of frames instead of inventing details you cannot see.
+- Always finish with exactly one fenced code block tagged \`video-prompt\` containing a single-line, English, text-to-video prompt of at most 380 characters that recreates the video's style and action for a new generation. Put it last, with no text after the closing fence. Never translate the contents of that block.`
+      : "";
+  const system = [baseSystem, language, videoGuidance]
+    .filter(Boolean)
+    .join("\n\n");
   const requestedModel: ModelId = isModelId(body.model) ? body.model : DEFAULT_MODEL;
   // Only Gemini handles vision/documents and live search in this stack.
   const modelId: ModelId =
     attachment || webSearch ? "gemini" : requestedModel;
   const userKeys = readUserKeys(request);
-  const lastUserMessage =
-    [...messages].reverse().find((message) => message.role === "user")?.content ??
-    "";
   let sources: WebSource[] = [];
 
   try {

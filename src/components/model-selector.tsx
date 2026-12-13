@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -9,21 +10,37 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
+  Brain,
   BrainCircuit,
   Check,
   ChevronDown,
+  Cpu,
+  Eye,
+  Flame,
   Orbit,
+  SlidersHorizontal,
   Sparkles,
   Zap,
 } from "lucide-react";
-import { getModel, MODELS, type ModelId } from "@/lib/models";
+import {
+  getModel,
+  getModelSubtitle,
+  MODELS,
+  type ModelId,
+} from "@/lib/models";
 import { cn } from "@/lib/cn";
+import { isCustomModelReady } from "@/lib/custom-model";
 
 const MODEL_ICONS: Record<ModelId, typeof Sparkles> = {
   omnimind: Orbit,
   gemini: Sparkles,
   groq: Zap,
   openrouter: BrainCircuit,
+  muse: Flame,
+  nemotron: Cpu,
+  "nemotron-vl": Eye,
+  qwen: Brain,
+  custom: SlidersHorizontal,
 };
 
 const MODEL_DOTS: Record<ModelId, string> = {
@@ -31,6 +48,11 @@ const MODEL_DOTS: Record<ModelId, string> = {
   gemini: "bg-indigo-500",
   groq: "bg-amber-500",
   openrouter: "bg-emerald-500",
+  muse: "bg-gradient-to-r from-orange-500 to-rose-500",
+  nemotron: "bg-lime-500",
+  "nemotron-vl": "bg-teal-500",
+  qwen: "bg-cyan-500",
+  custom: "bg-gradient-to-r from-fuchsia-500 to-indigo-500",
 };
 
 const MENU_GAP = 8;
@@ -46,6 +68,8 @@ type ModelSelectorProps = {
   options?: ModelId[];
   /** Direction the menu opens. Defaults to upward for the composer. */
   placement?: "top" | "bottom";
+  /** Opens API-key settings when the BYOK model is picked without setup. */
+  onConfigureCustom?: () => void;
 };
 
 export function ModelSelector({
@@ -56,6 +80,7 @@ export function ModelSelector({
   className,
   options,
   placement = "top",
+  onConfigureCustom,
 }: ModelSelectorProps) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -214,7 +239,7 @@ export function ModelSelector({
         ? createPortal(
             <div
               aria-label="Choose AI model"
-              className="fixed z-[100] overflow-y-auto overscroll-contain rounded-xl border border-zinc-200/80 bg-white/95 p-1 shadow-[0_22px_60px_-24px_rgba(16,24,40,0.45)] backdrop-blur-xl dark:border-white/[0.1] dark:bg-[#14151b]/98 dark:shadow-[0_22px_60px_-24px_rgba(0,0,0,0.95)]"
+              className="fixed z-[100] scroll-smooth overflow-y-auto overscroll-contain rounded-xl border border-zinc-200/80 bg-white/95 p-1 shadow-[0_22px_60px_-24px_rgba(16,24,40,0.45)] backdrop-blur-xl dark:border-white/[0.1] dark:bg-[#14151b]/98 dark:shadow-[0_22px_60px_-24px_rgba(0,0,0,0.95)]"
               ref={menuRef}
               role="listbox"
               style={{ left: 0, top: 0, visibility: "hidden" }}
@@ -225,62 +250,72 @@ export function ModelSelector({
               {choices.map((model) => {
                 const Icon = MODEL_ICONS[model.id];
                 const selected = model.id === value;
+                const configure =
+                  model.custom &&
+                  !isCustomModelReady() &&
+                  Boolean(onConfigureCustom);
 
                 return (
-                  <button
-                    aria-selected={selected}
-                    className={cn(
-                      "flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition",
-                      selected
-                        ? "bg-indigo-50/80 dark:bg-indigo-400/[0.09]"
-                        : model.flagship
-                          ? "bg-gradient-to-r from-indigo-50/60 via-transparent to-cyan-50/50 hover:from-indigo-50/90 hover:to-cyan-50/70 dark:from-indigo-400/[0.05] dark:via-transparent dark:to-cyan-400/[0.04] dark:hover:from-indigo-400/[0.08] dark:hover:to-cyan-400/[0.06]"
-                          : "hover:bg-zinc-50 dark:hover:bg-white/[0.045]",
-                    )}
-                    key={model.id}
-                    onClick={() => {
-                      onChange(model.id);
-                      setOpen(false);
-                    }}
-                    role="option"
-                    type="button"
-                  >
-                    <span
-                      className={cn(
-                        "mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg border",
-                        selected
-                          ? "border-indigo-200 bg-white text-indigo-500 dark:border-indigo-400/25 dark:bg-white/[0.06] dark:text-indigo-300"
-                          : "border-zinc-200/80 bg-zinc-50 text-zinc-500 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-400",
-                      )}
-                    >
-                      <Icon className="size-3.5" strokeWidth={1.9} />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex flex-wrap items-center gap-1.5 text-[12.5px] font-semibold leading-tight text-zinc-800 dark:text-zinc-100">
-                        {model.shortLabel}
-                        {model.flagship ? (
-                          <span className="rounded-full border border-indigo-200/80 bg-white/80 px-1.5 py-0.5 text-[8.5px] font-bold uppercase tracking-[0.09em] text-indigo-500 dark:border-indigo-400/25 dark:bg-white/[0.06] dark:text-indigo-300">
-                            Flagship
-                          </span>
-                        ) : null}
-                      </span>
-                      <span className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-zinc-500 dark:text-zinc-400">
-                        <span
-                          className={cn(
-                            "size-1 rounded-full",
-                            MODEL_DOTS[model.id],
-                          )}
-                        />
-                        {model.provider} · {model.description}
-                      </span>
-                    </span>
-                    {selected ? (
-                      <Check
-                        className="mt-1 size-3.5 shrink-0 text-indigo-500 dark:text-indigo-400"
-                        strokeWidth={2.6}
-                      />
+                  <Fragment key={model.id}>
+                    {model.custom ? (
+                      <div className="mx-1.5 my-1 h-px bg-zinc-100 dark:bg-white/[0.06]" />
                     ) : null}
-                  </button>
+                    <button
+                      aria-selected={selected}
+                      className={cn(
+                        "flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition",
+                        selected
+                          ? "bg-indigo-50/80 dark:bg-indigo-400/[0.09]"
+                          : model.flagship
+                            ? "bg-gradient-to-r from-indigo-50/60 via-transparent to-cyan-50/50 hover:from-indigo-50/90 hover:to-cyan-50/70 dark:from-indigo-400/[0.05] dark:via-transparent dark:to-cyan-400/[0.04] dark:hover:from-indigo-400/[0.08] dark:hover:to-cyan-400/[0.06]"
+                            : "hover:bg-zinc-50 dark:hover:bg-white/[0.045]",
+                      )}
+                      onClick={() => {
+                        onChange(model.id);
+                        setOpen(false);
+
+                        if (configure) onConfigureCustom?.();
+                      }}
+                      role="option"
+                      type="button"
+                    >
+                      <span
+                        className={cn(
+                          "mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg border",
+                          selected
+                            ? "border-indigo-200 bg-white text-indigo-500 dark:border-indigo-400/25 dark:bg-white/[0.06] dark:text-indigo-300"
+                            : "border-zinc-200/80 bg-zinc-50 text-zinc-500 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-400",
+                        )}
+                      >
+                        <Icon className="size-3.5" strokeWidth={1.9} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-1.5 text-[12.5px] font-semibold leading-tight text-zinc-800 dark:text-zinc-100">
+                          {model.shortLabel}
+                          {model.badge ? (
+                            <span className="rounded-full border border-indigo-200/80 bg-white/80 px-1.5 py-0.5 text-[8.5px] font-bold uppercase tracking-[0.09em] text-indigo-500 dark:border-indigo-400/25 dark:bg-white/[0.06] dark:text-indigo-300">
+                              {model.badge}
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                          <span
+                            className={cn(
+                              "size-1 rounded-full",
+                              MODEL_DOTS[model.id],
+                            )}
+                          />
+                          {getModelSubtitle(model)}
+                        </span>
+                      </span>
+                      {selected ? (
+                        <Check
+                          className="mt-1 size-3.5 shrink-0 text-indigo-500 dark:text-indigo-400"
+                          strokeWidth={2.6}
+                        />
+                      ) : null}
+                    </button>
+                  </Fragment>
                 );
               })}
             </div>,

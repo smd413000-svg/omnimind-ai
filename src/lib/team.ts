@@ -1,4 +1,5 @@
 import type { ModelId } from "./models";
+import { LANGUAGE_RULE } from "./language-rule";
 
 export type TeamAgentId = "strategist" | "copywriter" | "builder" | "director";
 
@@ -17,7 +18,11 @@ export const MAX_TEAM_GOAL = 600;
 export const MAX_TEAM_CONTEXT = 14_000;
 export const TEAM_RUN_COST = 2;
 
-export const TEAM_AGENTS: TeamAgent[] = [
+function withLanguage(system: string) {
+  return `${system}\n\n${LANGUAGE_RULE}`;
+}
+
+const TEAM_AGENT_SPECS: TeamAgent[] = [
   {
     id: "strategist",
     emoji: "🎯",
@@ -63,6 +68,11 @@ export const TEAM_AGENTS: TeamAgent[] = [
       "You are the Visual Director on an elite autonomous project team. Write ONE image-generation prompt for the project's hero visual. Include the subject, setting, composition, camera angle, lighting, color palette, mood, and visual style. Make it photorealistic or premium 3D product-render quality, and keep the brand's likely color language consistent with the copy. Return only the prompt as one short paragraph, maximum 110 words. No labels, quotes, or preamble.",
   },
 ];
+
+export const TEAM_AGENTS: TeamAgent[] = TEAM_AGENT_SPECS.map((agent) => ({
+  ...agent,
+  system: withLanguage(agent.system),
+}));
 
 export function isTeamAgentId(value: unknown): value is TeamAgentId {
   return TEAM_AGENTS.some((agent) => agent.id === value);

@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { downloadImageAsPng } from "@/lib/image-download";
 import { canUseFree, consumeUsage, usageLimitMessage, useDailyUsage } from "@/lib/usage";
 import { userKeyHeaders } from "@/lib/user-keys";
 
@@ -363,26 +364,14 @@ export function ImageStudio({
     setIsDownloading(true);
 
     try {
-      const extension = image.blob.type.includes("jpeg")
-        ? "jpg"
-        : image.blob.type.includes("webp")
-          ? "webp"
-          : "png";
       const slug =
         image.prompt
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, "-")
           .replace(/^-+|-+$/g, "")
           .slice(0, 48) || "image";
-      const objectUrl = URL.createObjectURL(image.blob);
-      const anchor = document.createElement("a");
 
-      anchor.href = objectUrl;
-      anchor.download = `omnimind-hd-${slug}.${extension}`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+      await downloadImageAsPng(image.blob, `omnimind-hd-${slug}.png`);
     } finally {
       setIsDownloading(false);
     }

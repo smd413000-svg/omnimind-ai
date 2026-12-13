@@ -22,6 +22,7 @@ import {
   WandSparkles,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { downloadImageAsPng } from "@/lib/image-download";
 import { type ModelId } from "@/lib/models";
 import {
   canUseFree,
@@ -936,32 +937,23 @@ export function TeamStudio({
     setActiveAgent(null);
   }
 
-  function downloadAsset(item: Deliverable) {
+  async function downloadAsset(item: Deliverable) {
     if (!item.image || downloadingKey === item.key) return;
 
     setDownloadingKey(item.key);
 
-    const slug =
-      item.image.prompt
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-+|-+$/g, "")
-        .slice(0, 48) || "team-visual";
-    const extension = item.image.blob.type.includes("jpeg")
-      ? "jpg"
-      : item.image.blob.type.includes("webp")
-        ? "webp"
-        : "png";
-    const objectUrl = URL.createObjectURL(item.image.blob);
-    const anchor = document.createElement("a");
+    try {
+      const slug =
+        item.image.prompt
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 48) || "team-visual";
 
-    anchor.href = objectUrl;
-    anchor.download = `omnimind-team-${slug}.${extension}`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
-    setDownloadingKey(null);
+      await downloadImageAsPng(item.image.blob, `omnimind-team-${slug}.png`);
+    } finally {
+      setDownloadingKey(null);
+    }
   }
 
   function downloadHtml(item: Deliverable) {

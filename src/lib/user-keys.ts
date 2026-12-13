@@ -2,15 +2,22 @@
 
 import { useSyncExternalStore } from "react";
 import { useHydrated } from "./hydration";
+import { customModelHeaders } from "./custom-model";
 
-export type UserApiKeyId = "gemini" | "groq" | "hf";
+export type UserApiKeyId = "gemini" | "groq" | "hf" | "openrouter" | "custom";
 
 export type UserApiKeys = Record<UserApiKeyId, string>;
 
 const STORAGE_KEY = "omnimind_api_keys_v1";
 const MAX_KEY_LENGTH = 400;
 
-export const EMPTY_USER_KEYS: UserApiKeys = { gemini: "", groq: "", hf: "" };
+export const EMPTY_USER_KEYS: UserApiKeys = {
+  gemini: "",
+  groq: "",
+  hf: "",
+  openrouter: "",
+  custom: "",
+};
 
 let cachedRaw: string | null | undefined;
 let cached: UserApiKeys = EMPTY_USER_KEYS;
@@ -30,9 +37,17 @@ function parse(raw: string | null): UserApiKeys {
       gemini: normalize(data.gemini),
       groq: normalize(data.groq),
       hf: normalize(data.hf),
+      openrouter: normalize(data.openrouter),
+      custom: normalize(data.custom),
     };
 
-    return keys.gemini || keys.groq || keys.hf ? keys : EMPTY_USER_KEYS;
+    return keys.gemini ||
+      keys.groq ||
+      keys.hf ||
+      keys.openrouter ||
+      keys.custom
+      ? keys
+      : EMPTY_USER_KEYS;
   } catch {
     return EMPTY_USER_KEYS;
   }
@@ -74,7 +89,9 @@ export function getServerUserKeys(): UserApiKeys {
 }
 
 export function hasAnyUserKey(keys: UserApiKeys = getUserKeys()) {
-  return Boolean(keys.gemini || keys.groq || keys.hf);
+  return Boolean(
+    keys.gemini || keys.groq || keys.hf || keys.openrouter || keys.custom,
+  );
 }
 
 export function saveUserKeys(next: UserApiKeys) {
@@ -84,9 +101,17 @@ export function saveUserKeys(next: UserApiKeys) {
     gemini: normalize(next.gemini),
     groq: normalize(next.groq),
     hf: normalize(next.hf),
+    openrouter: normalize(next.openrouter),
+    custom: normalize(next.custom),
   };
 
-  if (!keys.gemini && !keys.groq && !keys.hf) {
+  if (
+    !keys.gemini &&
+    !keys.groq &&
+    !keys.hf &&
+    !keys.openrouter &&
+    !keys.custom
+  ) {
     clearUserKeys();
     return;
   }
@@ -135,11 +160,13 @@ export function useUserKeys() {
  */
 export function userKeyHeaders(): Record<string, string> {
   const keys = getUserKeys();
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = customModelHeaders();
 
   if (keys.gemini) headers["x-user-gemini-key"] = keys.gemini;
   if (keys.groq) headers["x-user-groq-key"] = keys.groq;
   if (keys.hf) headers["x-user-hf-key"] = keys.hf;
+  if (keys.openrouter) headers["x-user-openrouter-key"] = keys.openrouter;
+  if (keys.custom) headers["x-user-custom-key"] = keys.custom;
 
   return headers;
 }
