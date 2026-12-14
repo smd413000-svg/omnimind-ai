@@ -912,6 +912,19 @@ export function VideoStudio({
       return;
     }
 
+    // 10s cuts and uploaded reference images use the browser cinema engine:
+    // it guarantees the full duration, a two-scene crossfade, and exact
+    // reference animation on free infrastructure.
+    const useMotionEngine =
+      canRecordCanvasVideo() &&
+      (reference?.kind === "image" ||
+        (duration >= 10 && reference?.kind !== "video"));
+
+    if (useMotionEngine) {
+      await generateMotionScene();
+      return;
+    }
+
     const scene = composeScene(trimmed);
 
     abortRef.current?.abort();
@@ -1232,8 +1245,12 @@ export function VideoStudio({
     const controller = new AbortController();
 
     abortRef.current = controller;
+    void getAmbient()?.unlock();
+    videoRef.current?.pause();
     setIsMotionLoading(true);
     setMotionProgress(0);
+    setError(null);
+    setErrorPrompt(null);
 
     const portrait = aspect === "portrait";
     const width = portrait ? 720 : 1280;
@@ -2187,23 +2204,31 @@ export function VideoStudio({
               <div>
                 <button
                   className="group relative flex h-[52px] w-full items-center justify-center gap-2 overflow-hidden rounded-xl bg-zinc-950 px-4 text-[14.5px] font-semibold text-white shadow-[0_8px_24px_-12px_rgba(24,24,27,0.65)] transition duration-200 hover:-translate-y-0.5 hover:bg-zinc-800 hover:shadow-[0_12px_30px_-14px_rgba(24,24,27,0.75)] active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0 dark:bg-white dark:text-zinc-950 dark:shadow-[0_8px_24px_-14px_rgba(255,255,255,0.4)] dark:hover:bg-zinc-100"
-                  disabled={isLoading || !prompt.trim()}
+                  disabled={isLoading || isMotionLoading || !prompt.trim()}
                   type="submit"
                 >
                   <span className="absolute inset-0 bg-gradient-to-r from-transparent via-white/[0.08] to-transparent opacity-0 transition-opacity duration-300 group-hover:opacity-100 dark:via-zinc-950/[0.04]" />
-                  {isLoading ? (
+                  {isLoading || isMotionLoading ? (
                     <>
                       <Loader2 className="size-4 animate-spin" strokeWidth={2} />
                       <span>
-                        {phase === "enhancing"
-                          ? "Enhancing your prompt..."
-                          : "Rendering your clip..."}
+                        {isMotionLoading
+                          ? `Rendering ${duration}s cinema...`
+                          : phase === "enhancing"
+                            ? "Enhancing your prompt..."
+                            : "Rendering your clip..."}
                       </span>
                     </>
                   ) : (
                     <>
                       <Clapperboard className="size-4" strokeWidth={2} />
-                      <span>Generate AI Video</span>
+                      <span>
+                        {reference?.kind === "image"
+                          ? "Animate Reference"
+                          : duration >= 10
+                            ? "Generate 10s Cinema"
+                            : "Generate AI Video"}
+                      </span>
                       <span className="ml-1 flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-white/70 dark:border-zinc-950/15 dark:bg-zinc-950/[0.05] dark:text-zinc-950/60">
                         <Timer className="size-3" strokeWidth={2} />
                         ~{duration >= 10 ? "60–90s" : "35–50s"}
@@ -2237,32 +2262,18 @@ export function VideoStudio({
                         : "Instant 5s motion scene"}
                 </button>
 
-                {isMotionLoading ? (
-                  <div className="mt-2" role="status">
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200/80 dark:bg-white/[0.08]">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-cyan-500 via-sky-500 to-violet-500 transition-[width] duration-200 ease-out"
-                        style={{
-                          width: `${Math.round(motionProgress * 100)}%`,
-                        }}
-                      />
-                    </div>
-                    <p className="mt-1.5 text-[10.5px] font-medium leading-relaxed text-zinc-500 dark:text-zinc-400">
-                      {reference
-                        ? "Animating your exact reference with multi-stage camera motion, film grain, and your soundtrack."
-                        : duration >= 10
-                          ? "Generating two keyframe scenes, then crossfading them across 10 seconds with film grain and audio."
-                          : "Generating one HD keyframe, then adding cinematic camera motion and audio."}
-                    </p>
-                  </div>
-                ) : null}
-
-                {isLoading ? (
+                {isLoading || isMotionLoading ? (
                   <div className="mt-3" role="status">
                     <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200/80 dark:bg-white/[0.08]">
                       <div
                         className="h-full rounded-full bg-gradient-to-r from-cyan-500 via-sky-500 to-violet-500 transition-[width] duration-500 ease-out"
-                        style={{ width: `${progress}%` }}
+                        style={{
+                          width: `${
+                            isMotionLoading
+                              ? Math.round(motionProgress * 100)
+                              : progress
+                          }%`,
+                        }}
                       />
                     </div>
                     <div className="mt-2 flex items-center justify-between text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
@@ -2273,13 +2284,25 @@ export function VideoStudio({
                             : undefined
                         }
                       >
-                        {retryNotice
-                          ? retryNotice
-                          : phase === "enhancing"
-                            ? "Enhancing with Gemini · Groq"
-                            : `Rendering frames · ${elapsed}s${
-                                progress >= 90 ? " · almost there" : ""
-                              }`}
+                        {isMotionLoading
+                          ? reference
+                            ? `Animating reference · ${Math.round(
+                                motionProgress * 100,
+                              )}%`
+                            : duration >= 10
+                              ? `Dual-scene crossfade · ${Math.round(
+                                  motionProgress * 100,
+                                )}%`
+                              : `Cinematic motion · ${Math.round(
+                                  motionProgress * 100,
+                                )}%`
+                          : retryNotice
+                            ? retryNotice
+                            : phase === "enhancing"
+                              ? "Enhancing with Gemini · Groq"
+                              : `Rendering frames · ${elapsed}s${
+                                  progress >= 90 ? " · almost there" : ""
+                                }`}
                       </span>
                       <button
                         className="flex items-center gap-1 font-semibold text-zinc-500 transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
