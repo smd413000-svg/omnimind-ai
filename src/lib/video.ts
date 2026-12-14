@@ -27,11 +27,38 @@ export type VideoAspect = {
 
 export const MAX_VIDEO_PROMPT_LENGTH = 400;
 export const MAX_ENHANCED_PROMPT_LENGTH = 860;
-export const VIDEO_DURATION_SECONDS = 4.5;
-export const VIDEO_MIN_DURATION_SECONDS = 3;
-export const VIDEO_MAX_DURATION_SECONDS = 5.5;
-/** Rough wall-clock estimate for the free ZeroGPU queue on a 4-5s clip. */
+export const VIDEO_DURATION_SECONDS = 5;
+export const VIDEO_MIN_DURATION_SECONDS = 5;
+export const VIDEO_MAX_DURATION_SECONDS = 10;
+/** Rough wall-clock estimate for the free ZeroGPU queue on a 5s clip. */
 export const VIDEO_ESTIMATE_SECONDS = 45;
+
+export type VideoDurationId = "standard" | "extended";
+
+export type VideoDurationOption = {
+  id: VideoDurationId;
+  /** Clip length in seconds. */
+  seconds: number;
+  title: string;
+  hint: string;
+};
+
+/** 5s standard and 10s extended cinema, available to every visitor. */
+export const VIDEO_DURATIONS: VideoDurationOption[] = [
+  {
+    id: "standard",
+    seconds: 5,
+    title: "5s (Standard)",
+    hint: "One cinematic shot · fastest render",
+  },
+  {
+    id: "extended",
+    seconds: 10,
+    title: "10s (Extended Cinema)",
+    hint: "Two-shot story with smooth crossfade",
+  },
+];
+
 export const VIDEO_NEGATIVE_PROMPT =
   "worst quality, low resolution, blurry, distorted anatomy, warped faces, flickering, jitter, stutter, text, watermark, logo, oversaturated, extra limbs, flat lighting, dull colors, low contrast, compression artifacts";
 

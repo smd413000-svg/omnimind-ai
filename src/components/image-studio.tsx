@@ -2,12 +2,14 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Check,
   Crown,
   Download,
   ImageIcon,
   ImagePlus,
   KeyRound,
   Loader2,
+  Lock,
   RectangleHorizontal,
   RectangleVertical,
   ShieldCheck,
@@ -21,8 +23,14 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { downloadImageAsPng } from "@/lib/image-download";
+import {
+  DEFAULT_IMAGE_MODEL_ID,
+  getImageModel,
+  IMAGE_MODELS,
+  type ImageModelId,
+} from "@/lib/image-models";
 import { canUseFree, consumeUsage, usageLimitMessage, useDailyUsage } from "@/lib/usage";
-import { userKeyHeaders } from "@/lib/user-keys";
+import { userKeyHeaders, useUserKeys } from "@/lib/user-keys";
 
 const MAX_PROMPT_LENGTH = 600;
 const MAX_REFERENCE_BYTES = 12 * 1024 * 1024;
@@ -198,9 +206,12 @@ export function ImageStudio({
   onOpenPricing: () => void;
 }) {
   const usage = useDailyUsage();
+  const userKeys = useUserKeys();
+  const hasPollinationsKey = Boolean(userKeys.pollinations);
   const imageLimitReached = !usage.unlimited && usage.remaining.image <= 0;
   const [prompt, setPrompt] = useState("");
   const [aspect, setAspect] = useState<AspectRatioId>("square");
+  const [model, setModel] = useState<ImageModelId>(DEFAULT_IMAGE_MODEL_ID);
   const [style, setStyle] = useState<StyleId>("digital");
   const [reference, setReference] = useState<ReferenceImage | null>(null);
   const [strength, setStrength] = useState(0.6);
@@ -291,6 +302,7 @@ export function ImageStudio({
           width: ratio.width,
           height: ratio.height,
           seed,
+          model,
           referenceImage: reference?.dataUrl,
           strength,
         }),
@@ -418,7 +430,7 @@ export function ImageStudio({
                 className="size-3.5 text-emerald-500 dark:text-emerald-400"
                 strokeWidth={2}
               />
-              FLUX · Watermark-free
+              FLUX 3 · 2026 lineup
             </span>
           </div>
         </div>
@@ -439,9 +451,9 @@ export function ImageStudio({
           </h1>
 
           <p className="animate-fade-up animation-delay-200 mx-auto mt-4 max-w-xl text-balance text-[15px] leading-relaxed text-zinc-600 sm:text-[16px] dark:text-zinc-300">
-            Generate crisp FLUX images from a prompt, or drop in a reference
-            photo and transform it with image-to-image. No watermarks, no
-            credits, and a one-click HD download.
+            Generate crisp 2026 images with FLUX 3, Z-Image, or FLUX Klein 4B —
+            or drop in a reference photo for image-to-image. No credits, and a
+            one-click HD download.
           </p>
         </section>
 
@@ -733,6 +745,87 @@ export function ImageStudio({
               <div>
                 <div className="mb-2 flex items-center justify-between">
                   <span className="text-[14px] font-semibold tracking-[-0.01em] text-zinc-700 dark:text-zinc-200">
+                    Image model
+                  </span>
+                  <span className="hidden items-center gap-1 text-[12.5px] text-zinc-500 dark:text-zinc-400 sm:flex">
+                    <Sparkles className="size-3.5" strokeWidth={1.8} />
+                    2026 lineup
+                  </span>
+                </div>
+
+                <div
+                  aria-label="Choose an image model"
+                  className="grid gap-2"
+                  role="group"
+                >
+                  {IMAGE_MODELS.map((option) => {
+                    const isSelected = option.id === model;
+                    const locked =
+                      option.requiresPollinationsKey && !hasPollinationsKey;
+
+                    return (
+                      <button
+                        aria-pressed={isSelected}
+                        className={cn(
+                          "flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition duration-200",
+                          isSelected
+                            ? "border-fuchsia-400/80 bg-fuchsia-50/70 shadow-[0_0_0_3px_rgba(217,70,239,0.08)] dark:border-fuchsia-400/50 dark:bg-fuchsia-400/[0.08] dark:shadow-[0_0_0_3px_rgba(232,121,249,0.06)]"
+                            : "border-zinc-200/90 bg-white hover:border-zinc-300 hover:bg-zinc-50/70 dark:border-white/[0.08] dark:bg-white/[0.02] dark:hover:border-white/[0.14] dark:hover:bg-white/[0.04]",
+                        )}
+                        key={option.id}
+                        onClick={() => {
+                          if (locked) {
+                            onOpenSettings();
+                            return;
+                          }
+
+                          setModel(option.id);
+                        }}
+                        type="button"
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">
+                              {option.label}
+                            </span>
+                            {option.requiresPollinationsKey ? (
+                              <span className="rounded-full border border-amber-200/80 bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.07em] text-amber-600 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-300">
+                                BYOK
+                              </span>
+                            ) : null}
+                          </span>
+                          <span className="mt-0.5 block text-[11.5px] leading-4 text-zinc-500 dark:text-zinc-400">
+                            {option.description}
+                          </span>
+                        </span>
+                        {locked ? (
+                          <Lock
+                            className="size-3.5 shrink-0 text-amber-500 dark:text-amber-400"
+                            strokeWidth={2}
+                          />
+                        ) : isSelected ? (
+                          <Check
+                            className="size-4 shrink-0 text-fuchsia-500 dark:text-fuchsia-400"
+                            strokeWidth={2.2}
+                          />
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <p className="mt-1.5 text-[10.5px] font-medium leading-relaxed text-zinc-400 dark:text-zinc-500">
+                  {getImageModel(model).requiresPollinationsKey
+                    ? "Rendering with your Pollinations key on gen.pollinations.ai."
+                    : hasPollinationsKey
+                      ? "Pollinations key detected: full resolution, no logo."
+                      : "Free 2026 models. Add a Pollinations key for Nano Banana 3 and FLUX.3."}
+                </p>
+              </div>
+
+              <div>
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-[14px] font-semibold tracking-[-0.01em] text-zinc-700 dark:text-zinc-200">
                     Style preset
                   </span>
                   <span className="hidden items-center gap-1 text-[12.5px] text-zinc-500 sm:flex dark:text-zinc-400">
@@ -1016,8 +1109,10 @@ export function ImageStudio({
                 strokeWidth={1.8}
               />
               <p>
-                FLUX runs on a free Hugging Face Space for watermark-free HD
-                results. Pollinations is the fallback when the Space is busy.
+                Pick a 2026 model — FLUX 3, Z-Image, or FLUX Klein 4B — and the
+                free pipeline upscales or falls back automatically. Add a
+                Pollinations key to unlock Nano Banana 3, FLUX.3, full
+                resolution, and logo-free renders.
               </p>
             </div>
           </div>

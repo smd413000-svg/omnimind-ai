@@ -4,7 +4,13 @@ import { useSyncExternalStore } from "react";
 import { useHydrated } from "./hydration";
 import { customModelHeaders } from "./custom-model";
 
-export type UserApiKeyId = "gemini" | "groq" | "hf" | "openrouter" | "custom";
+export type UserApiKeyId =
+  | "gemini"
+  | "groq"
+  | "hf"
+  | "openrouter"
+  | "pollinations"
+  | "custom";
 
 export type UserApiKeys = Record<UserApiKeyId, string>;
 
@@ -16,6 +22,7 @@ export const EMPTY_USER_KEYS: UserApiKeys = {
   groq: "",
   hf: "",
   openrouter: "",
+  pollinations: "",
   custom: "",
 };
 
@@ -38,6 +45,7 @@ function parse(raw: string | null): UserApiKeys {
       groq: normalize(data.groq),
       hf: normalize(data.hf),
       openrouter: normalize(data.openrouter),
+      pollinations: normalize(data.pollinations),
       custom: normalize(data.custom),
     };
 
@@ -45,6 +53,7 @@ function parse(raw: string | null): UserApiKeys {
       keys.groq ||
       keys.hf ||
       keys.openrouter ||
+      keys.pollinations ||
       keys.custom
       ? keys
       : EMPTY_USER_KEYS;
@@ -90,7 +99,12 @@ export function getServerUserKeys(): UserApiKeys {
 
 export function hasAnyUserKey(keys: UserApiKeys = getUserKeys()) {
   return Boolean(
-    keys.gemini || keys.groq || keys.hf || keys.openrouter || keys.custom,
+    keys.gemini ||
+      keys.groq ||
+      keys.hf ||
+      keys.openrouter ||
+      keys.pollinations ||
+      keys.custom,
   );
 }
 
@@ -102,6 +116,7 @@ export function saveUserKeys(next: UserApiKeys) {
     groq: normalize(next.groq),
     hf: normalize(next.hf),
     openrouter: normalize(next.openrouter),
+    pollinations: normalize(next.pollinations),
     custom: normalize(next.custom),
   };
 
@@ -110,6 +125,7 @@ export function saveUserKeys(next: UserApiKeys) {
     !keys.groq &&
     !keys.hf &&
     !keys.openrouter &&
+    !keys.pollinations &&
     !keys.custom
   ) {
     clearUserKeys();
@@ -166,6 +182,7 @@ export function userKeyHeaders(): Record<string, string> {
   if (keys.groq) headers["x-user-groq-key"] = keys.groq;
   if (keys.hf) headers["x-user-hf-key"] = keys.hf;
   if (keys.openrouter) headers["x-user-openrouter-key"] = keys.openrouter;
+  if (keys.pollinations) headers["x-user-pollinations-key"] = keys.pollinations;
   if (keys.custom) headers["x-user-custom-key"] = keys.custom;
 
   return headers;

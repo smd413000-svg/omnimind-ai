@@ -3,6 +3,10 @@ import {
   generateImage,
   ImageRequestError,
 } from "@/lib/server/image";
+import {
+  DEFAULT_IMAGE_MODEL_ID,
+  isImageModelId,
+} from "@/lib/image-models";
 import { readUserKeys } from "@/lib/server/user-keys";
 
 export const maxDuration = 120;
@@ -111,6 +115,11 @@ export async function POST(request: Request) {
       ? body.negativePrompt.trim().slice(0, 400)
       : undefined;
 
+  const model = isImageModelId(body.model)
+    ? body.model
+    : DEFAULT_IMAGE_MODEL_ID;
+  const userKeys = readUserKeys(request);
+
   try {
     const image = await generateImage({
       prompt,
@@ -121,7 +130,9 @@ export async function POST(request: Request) {
       referenceImage,
       strength,
       signal: request.signal,
-      hfToken: readUserKeys(request).hf,
+      model,
+      hfToken: userKeys.hf,
+      pollinationsKey: userKeys.pollinations,
     });
 
     const imageBytes = new Uint8Array(image.bytes.byteLength);

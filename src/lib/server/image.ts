@@ -1,3 +1,8 @@
+import {
+  getImageModel,
+  type ImageModelId,
+} from "@/lib/image-models";
+
 export type ImageProvider =
   | "huggingface"
   | "huggingface-space"
@@ -21,6 +26,10 @@ export type GenerateImageOptions = {
   strength: number;
   signal?: AbortSignal;
   hfToken?: string;
+  /** December 2026 Pollinations model id. Defaults to `flux`. */
+  model?: ImageModelId;
+  /** Visitor-supplied Pollinations key used only for this request. */
+  pollinationsKey?: string;
 };
 
 export class ImageRequestError extends Error {
@@ -726,12 +735,22 @@ async function pollinationsImage(
   options: GenerateImageOptions,
 ): Promise<GeneratedImage> {
   const encoded = encodeURIComponent(options.prompt);
-  const key = process.env.POLLINATIONS_API_KEY?.trim();
+  const model = getImageModel(options.model);
+  const key =
+    options.pollinationsKey?.trim() || process.env.POLLINATIONS_API_KEY?.trim();
+
+  if (model.requiresPollinationsKey && !key) {
+    throw new ImageRequestError(
+      `${model.label} needs a Pollinations API key. Add one in Settings, or pick a free 2026 model.`,
+      400,
+      "model_needs_key",
+    );
+  }
 
   if (key) {
     try {
       const params = new URLSearchParams({
-        model: "flux",
+        model: model.id,
         nologo: "true",
         width: String(options.width),
         height: String(options.height),
@@ -745,17 +764,23 @@ async function pollinationsImage(
             Authorization: `Bearer ${key}`,
           },
         },
-        45_000,
+        60_000,
         options.signal,
       );
 
       return {
         ...image,
         provider: "pollinations",
-        model: "FLUX via Pollinations",
+        model: `${model.short} via Pollinations`,
         watermarkFree: true,
       };
     } catch (error) {
+      if (model.requiresPollinationsKey) {
+        throw error instanceof UpstreamError
+          ? error
+          : new UpstreamError(502, "The Pollinations model failed.");
+      }
+
       console.warn(
         "[OmniMind] Pollinations key endpoint failed. Using the free fallback:",
         error instanceof Error ? error.message : error,
@@ -763,8 +788,8 @@ async function pollinationsImage(
     }
   }
 
-  // The classic free endpoint always adds a small logo and caps the image
-  // around 768 px, so it is the last resort.
+  // The classic free endpoint adds a small logo and caps the image around
+  // 768 px, so it is the last resort for the flagship model.
   const scale = Math.min(1, 768 / Math.max(options.width, options.height));
   const width = Math.max(256, Math.round((options.width * scale) / 8) * 8);
   const height = Math.max(256, Math.round((options.height * scale) / 8) * 8);
@@ -772,20 +797,20 @@ async function pollinationsImage(
     width: String(width),
     height: String(height),
     nologo: "true",
-    model: "flux",
+    model: model.id,
     seed: String(options.seed),
   });
   const image = await fetchImageBytes(
     `https://image.pollinations.ai/prompt/${encoded}?${params.toString()}`,
     { headers: { Accept: "image/jpeg,image/png" } },
-    45_000,
+    60_000,
     options.signal,
   );
 
   return {
     ...image,
     provider: "pollinations",
-    model: "FLUX via Pollinations (free)",
+    model: `${model.short} via Pollinations (free)`,
     watermarkFree: false,
   };
 }
@@ -805,7 +830,45 @@ export async function generateImage(
     );
   }
 
+  const model = getImageModel(options.model);
+  const pollinationsKey =
+    options.pollinationsKey?.trim() ||
+    process.env.POLLINATIONS_API_KEY?.trim();
+
+  if (model.requiresPollinationsKey && !pollinationsKey) {
+    throw new ImageRequestError(
+      `${model.label} needs a Pollinations API key. Add one in Settings, or pick a free 2026 model.`,
+      400,
+      "model_needs_key",
+    );
+  }
+
   throwIfAborted(options.signal);
+
+  const request = { ...options, model: model.id };
+
+  // A keyed request or a non-flagship model goes straight to Pollinations so
+  // the selected 2026 model is actually the one that renders.
+  if (pollinationsKey || model.id !== "flux") {
+    try {
+      return await pollinationsImage(request);
+    } catch (error) {
+      if (error instanceof ImageRequestError) throw error;
+
+      if (options.signal?.aborted) {
+        throw new ImageRequestError(
+          "The image request was cancelled.",
+          499,
+          "aborted",
+        );
+      }
+
+      console.warn(
+        "[OmniMind] Selected image model failed. Trying the free FLUX pipeline:",
+        error instanceof Error ? error.message : error,
+      );
+    }
+  }
 
   try {
     return reference
@@ -827,8 +890,10 @@ export async function generateImage(
   }
 
   try {
-    return await pollinationsImage(options);
+    return await pollinationsImage({ ...request, model: "flux" });
   } catch (error) {
+    if (error instanceof ImageRequestError) throw error;
+
     console.error(
       "[OmniMind] Pollinations image generation failed:",
       error instanceof Error ? error.message : error,

@@ -36,6 +36,7 @@ import {
 import { cn } from "@/lib/cn";
 import { formatDuration, formatFileSize } from "@/lib/attachments";
 import { canUseFree, consumeUsage, usageLimitMessage, useDailyUsage } from "@/lib/usage";
+import { isProActive } from "@/lib/pro";
 import { userKeyHeaders } from "@/lib/user-keys";
 import {
   AMBIENT_TRACKS,
@@ -59,6 +60,7 @@ import {
   nowMs,
   VIDEO_ASPECTS,
   VIDEO_DURATION_SECONDS,
+  VIDEO_DURATIONS,
   VIDEO_ESTIMATE_SECONDS,
   type CameraMovementId,
   type VideoAspectId,
@@ -82,8 +84,6 @@ const CAMERA_ICONS = {
 /** Total extra attempts after the first request, and the pause between them. */
 const VIDEO_RETRY_LIMIT = 2;
 const VIDEO_RETRY_DELAY_SECONDS = 3;
-/** Length of the Ken Burns fallback clip. */
-const MOTION_SCENE_SECONDS = 6;
 /** Statuses the free GPU uses when its queue is full or rate limited. */
 const BUSY_STATUSES = new Set([429, 502, 503, 504]);
 /** Reference media stays on-device; only a compressed keyframe is analyzed. */
@@ -144,65 +144,204 @@ function easeInOut(value: number) {
   return 0.5 - Math.cos(Math.PI * value) / 2;
 }
 
+function clamp01(value: number) {
+  return Math.min(1, Math.max(0, value));
+}
+
+type MotionScene = {
+  image: HTMLImageElement;
+  camera: CameraMovementId;
+  /** Mirrors the pan direction so consecutive scenes feel different. */
+  flip: boolean;
+};
+
 /**
- * Paints one frame of a slow Ken Burns move over a still image. The image is
- * cover-fitted, then gently zoomed and panned based on the selected camera.
+ * Multi-stage camera move: three keyframed zoom/pan positions blended with an
+ * eased curve, then shaded by the selected camera style. Used for both the
+ * single reference plate and each shot of a two-scene 10s render.
  */
-function createKenBurnsPainter(
-  image: HTMLImageElement,
+function stagedMotion(
   camera: CameraMovementId,
+  progress: number,
+  flip: boolean,
+) {
+  const t = clamp01(progress);
+  const scaled = Math.min(1.999, t * 2);
+  const stage = Math.floor(scaled);
+  const local = easeInOut(scaled - stage);
+  const zooms = [1.04, 1.12, 1.18];
+  const pans = [-0.55, 0.1, 0.6];
+  let zoom = zooms[stage] + (zooms[stage + 1] - zooms[stage]) * local;
+  let panX = pans[stage] + (pans[stage + 1] - pans[stage]) * local;
+  let panY = Math.sin(t * Math.PI * 2) * 0.045;
+
+  switch (camera) {
+    case "smooth-pan":
+      zoom += 0.02;
+      panY *= 0.5;
+      break;
+    case "slow-zoom":
+      zoom += 0.06 + 0.04 * t;
+      panX *= 0.3;
+      break;
+    case "drone-flyover":
+      zoom += 0.03;
+      panX *= 0.8;
+      panY = -0.35 + 0.7 * t;
+      break;
+    case "dynamic-tracking":
+      zoom += 0.02;
+      panX = 0.65 - 1.3 * t;
+      panY = Math.sin(t * Math.PI * 3) * 0.09;
+      break;
+    default:
+      zoom = 1.03 + 0.035 * t;
+      panX *= 0.18;
+      panY *= 0.3;
+      break;
+  }
+
+  return { zoom, panX: panX * (flip ? -1 : 1), panY };
+}
+
+function drawCoverScene(  context: CanvasRenderingContext2D,
+  scene: MotionScene,
   width: number,
   height: number,
+  progress: number,
 ) {
+  const image = scene.image;
   const cover = Math.max(
     width / image.naturalWidth,
     height / image.naturalHeight,
   );
-  const baseWidth = image.naturalWidth * cover;
-  const baseHeight = image.naturalHeight * cover;
+  const { zoom, panX, panY } = stagedMotion(
+    scene.camera,
+    progress,
+    scene.flip,
+  );
+  const drawWidth = image.naturalWidth * cover * zoom;
+  const drawHeight = image.naturalHeight * cover * zoom;
+  const slackX = Math.max(0, drawWidth - width) / 2;
+  const slackY = Math.max(0, drawHeight - height) / 2;
+  const x = (width - drawWidth) / 2 + panX * slackX;
+  const y = (height - drawHeight) / 2 + panY * slackY;
+
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = "high";
+  context.drawImage(image, x, y, drawWidth, drawHeight);
+}
+
+const GRAIN_TEXTURE_SIZE = 96;
+
+/** Gives the second 10s shot a fresh camera angle. */
+function followUpCamera(camera: CameraMovementId): CameraMovementId {
+  switch (camera) {
+    case "smooth-pan":
+      return "slow-zoom";
+    case "slow-zoom":
+      return "smooth-pan";
+    case "drone-flyover":
+      return "static";
+    case "dynamic-tracking":
+      return "smooth-pan";
+    default:
+      return "slow-zoom";
+  }
+}
+
+function createGrainTexture() {
+  if (typeof document === "undefined") return null;
+
+  const canvas = document.createElement("canvas");
+
+  canvas.width = GRAIN_TEXTURE_SIZE;
+  canvas.height = GRAIN_TEXTURE_SIZE;
+
+  const context = canvas.getContext("2d");
+
+  if (!context) return null;
+
+  const pixels = context.createImageData(
+    GRAIN_TEXTURE_SIZE,
+    GRAIN_TEXTURE_SIZE,
+  );
+
+  for (let index = 0; index < pixels.data.length; index += 4) {
+    const value = 90 + Math.random() * 165;
+
+    pixels.data[index] = value;
+    pixels.data[index + 1] = value;
+    pixels.data[index + 2] = value;
+    pixels.data[index + 3] = 255;
+  }
+
+  context.putImageData(pixels, 0, 0);
+
+  return canvas;
+}
+
+/** Crossfades two shots, or stages one plate across the full 5s/10s clip. */
+function createCinematicPainter(
+  scenes: MotionScene[],
+  width: number,
+  height: number,
+  branded: boolean,
+) {
+  const grain = createGrainTexture();
+  const fallback = scenes[0];
 
   return (progress: number, canvas: HTMLCanvasElement) => {
     const context = canvas.getContext("2d");
 
-    if (!context) return;
+    if (!context || !fallback) return;
 
-    const t = easeInOut(Math.min(1, Math.max(0, progress)));
-    let zoom = 1.06;
-    let panX = 0;
-    let panY = 0;
-
-    switch (camera) {
-      case "smooth-pan":
-        zoom = 1.12;
-        panX = -0.6 + 1.2 * t;
-        break;
-      case "slow-zoom":
-        zoom = 1.02 + 0.16 * t;
-        break;
-      case "drone-flyover":
-        zoom = 1.06 + 0.1 * t;
-        panY = -0.5 + t;
-        break;
-      case "dynamic-tracking":
-        zoom = 1.1;
-        panX = 0.7 - 1.4 * t;
-        panY = Math.sin(t * Math.PI * 2) * 0.04 - 0.1;
-        break;
-      default:
-        zoom = 1.03 + 0.02 * t;
-        break;
-    }
-
-    const drawWidth = baseWidth * zoom;
-    const drawHeight = baseHeight * zoom;
-    const x = (width - drawWidth) / 2 + (panX * (drawWidth - width)) / 2;
-    const y = (height - drawHeight) / 2 + (panY * (drawHeight - height)) / 2;
+    const t = clamp01(progress);
 
     context.fillStyle = "#000";
     context.fillRect(0, 0, width, height);
-    context.imageSmoothingEnabled = true;
-    context.imageSmoothingQuality = "high";
-    context.drawImage(image, x, y, drawWidth, drawHeight);
+
+    if (scenes.length >= 2) {
+      const second = scenes[1];
+      const firstProgress = clamp01(t / 0.55);
+      const secondProgress = clamp01((t - 0.45) / 0.55);
+
+      drawCoverScene(context, scenes[0], width, height, firstProgress);
+
+      const mix = clamp01((t - 0.42) / 0.16);
+
+      if (mix > 0) {
+        context.save();
+        context.globalAlpha = easeInOut(mix);
+        drawCoverScene(context, second, width, height, secondProgress);
+        context.restore();
+      }
+    } else {
+      drawCoverScene(context, fallback, width, height, t);
+    }
+
+    // Moving light sweep for a filmic highlight across the frame.
+    const sweep = t * 1.5 - 0.25;
+    const sweepX = width * sweep;
+    const lightFade = Math.sin(t * Math.PI);
+
+    if (lightFade > 0.02) {
+      const gradient = context.createLinearGradient(
+        sweepX - width * 0.22,
+        0,
+        sweepX + width * 0.22,
+        height * 0.4,
+      );
+
+      gradient.addColorStop(0, "rgba(255,255,255,0)");
+      gradient.addColorStop(0.5, "rgba(255,246,225,0.075)");
+      gradient.addColorStop(1, "rgba(255,255,255,0)");
+      context.save();
+      context.globalAlpha = lightFade;
+      context.fillStyle = gradient;
+      context.fillRect(0, 0, width, height);
+      context.restore();
+    }
 
     const vignette = context.createRadialGradient(
       width / 2,
@@ -214,11 +353,49 @@ function createKenBurnsPainter(
     );
 
     vignette.addColorStop(0, "rgba(0,0,0,0)");
-    vignette.addColorStop(1, "rgba(0,0,0,0.28)");
+    vignette.addColorStop(1, "rgba(0,0,0,0.3)");
     context.fillStyle = vignette;
     context.fillRect(0, 0, width, height);
 
-    const fade = Math.min(1, progress / 0.08, (1 - progress) / 0.08);
+    if (grain) {
+      const scale = 1.12;
+      const offsetX = -Math.random() * width * (scale - 1);
+      const offsetY = -Math.random() * height * (scale - 1);
+
+      context.save();
+      context.globalAlpha = 0.055;
+      context.globalCompositeOperation = "overlay";
+      context.drawImage(
+        grain,
+        offsetX,
+        offsetY,
+        width * scale,
+        height * scale,
+      );
+      context.restore();
+    }
+
+    if (branded) {
+      context.save();
+      context.globalAlpha = 0.6;
+      context.fillStyle = "rgba(255,255,255,0.92)";
+      context.font = `600 ${Math.max(
+        13,
+        Math.round(height * 0.026),
+      )}px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif`;
+      context.textAlign = "right";
+      context.textBaseline = "bottom";
+      context.shadowColor = "rgba(0,0,0,0.55)";
+      context.shadowBlur = Math.max(4, Math.round(height * 0.012));
+      context.fillText(
+        "OmniMind",
+        width - Math.round(width * 0.028),
+        height - Math.round(height * 0.032),
+      );
+      context.restore();
+    }
+
+    const fade = Math.min(1, t / 0.06, (1 - t) / 0.07);
 
     if (fade < 1) {
       context.fillStyle = `rgba(0,0,0,${1 - Math.max(0, fade)})`;
@@ -348,6 +525,7 @@ export function VideoStudio({
   const [prompt, setPrompt] = useState("");
   const [camera, setCamera] = useState<CameraMovementId>("smooth-pan");
   const [aspect, setAspect] = useState<VideoAspectId>("landscape");
+  const [duration, setDuration] = useState(VIDEO_DURATION_SECONDS);
   const [enhance, setEnhance] = useState(true);
   const [enhanced, setEnhanced] = useState<EnhanceState | null>(null);
   const [audio, setAudio] = useState<AmbientTrackId>("cinematic");
@@ -632,7 +810,16 @@ export function VideoStudio({
         const seconds = (now - renderStartedRef.current) / 1000;
 
         setProgress((value) =>
-          Math.max(value, Math.min(93, 14 + (seconds / VIDEO_ESTIMATE_SECONDS) * 79)),
+          Math.max(
+            value,
+            Math.min(
+              93,
+              14 +
+                (seconds /
+                  (VIDEO_ESTIMATE_SECONDS * (duration / 5))) *
+                  79,
+            ),
+          ),
         );
       }
     }, 300);
@@ -820,7 +1007,7 @@ export function VideoStudio({
             prompt: scene,
             camera,
             aspect,
-            duration: VIDEO_DURATION_SECONDS,
+            duration,
             seed: createVideoSeed(),
             ...(finalPrompt ? { enhancedPrompt: finalPrompt } : {}),
           }),
@@ -889,7 +1076,7 @@ export function VideoStudio({
 
       consumeUsage("video");
 
-      const duration = Number(
+      const responseDuration = Number(
         response.headers.get("X-OmniMind-Video-Duration"),
       );
 
@@ -906,9 +1093,9 @@ export function VideoStudio({
         enhancedBy:
           response.headers.get("X-OmniMind-Video-Enhanced") || enhancer,
         duration:
-          Number.isFinite(duration) && duration > 0
-            ? duration
-            : VIDEO_DURATION_SECONDS,
+          Number.isFinite(responseDuration) && responseDuration > 0
+            ? responseDuration
+            : duration,
       });
       setProgress(100);
       setAutoPlay(true);
@@ -1066,55 +1253,57 @@ export function VideoStudio({
         : reference?.kind === "video"
           ? reference.frameUrl
           : null;
+    // 10s without a reference becomes a two-shot story with a crossfade.
+    const sceneCount = !referencePlate && duration >= 10 ? 2 : 1;
+    const generatedUrls: string[] = [];
 
-    let imageUrl: string | null = null;
-    let generatedImage = false;
+    async function requestStill(promptText: string, seed: number) {
+      const imageResponse = await fetch("/api/image", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...userKeyHeaders() },
+        body: JSON.stringify({
+          prompt: promptText.slice(0, 1100),
+          width,
+          height,
+          seed,
+          model: "flux",
+        }),
+        signal: controller.signal,
+      });
 
-    try {
-      if (referencePlate) {
-        imageUrl = referencePlate;
-      } else {
-        const imageResponse = await fetch("/api/image", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...userKeyHeaders() },
-          body: JSON.stringify({
-            prompt: imagePrompt,
-            width,
-            height,
-            seed: createVideoSeed(),
-          }),
-          signal: controller.signal,
-        });
+      if (!imageResponse.ok) {
+        let message =
+          "Could not generate the still frame for your motion scene. Please try again.";
 
-        if (!imageResponse.ok) {
-          let message =
-            "Could not generate the still frame for your motion scene. Please try again.";
+        try {
+          const payload: unknown = await imageResponse.json();
 
-          try {
-            const payload: unknown = await imageResponse.json();
+          if (payload && typeof payload === "object") {
+            const candidate = payload as { error?: unknown };
 
-            if (payload && typeof payload === "object") {
-              const candidate = payload as { error?: unknown };
-
-              if (typeof candidate.error === "string") message = candidate.error;
-            }
-          } catch {
-            // Keep the default message.
+            if (typeof candidate.error === "string") message = candidate.error;
           }
-
-          throw new Error(message);
+        } catch {
+          // Keep the default message.
         }
 
-        const imageBlob = await imageResponse.blob();
-
-        if (!imageBlob.type.startsWith("image/")) {
-          throw new Error("The image provider returned an unexpected response.");
-        }
-
-        imageUrl = URL.createObjectURL(imageBlob);
-        generatedImage = true;
+        throw new Error(message);
       }
 
+      const imageBlob = await imageResponse.blob();
+
+      if (!imageBlob.type.startsWith("image/")) {
+        throw new Error("The image provider returned an unexpected response.");
+      }
+
+      const url = URL.createObjectURL(imageBlob);
+
+      generatedUrls.push(url);
+
+      return url;
+    }
+
+    async function loadStill(src: string) {
       const image = new Image();
 
       image.decoding = "async";
@@ -1129,10 +1318,8 @@ export function VideoStudio({
                 : "Could not prepare the AI image for animation.",
             ),
           );
-        image.src = imageUrl as string;
+        image.src = src;
       });
-
-      if (controller.signal.aborted) return;
 
       if (!image.naturalWidth || !image.naturalHeight) {
         throw new Error(
@@ -1142,15 +1329,54 @@ export function VideoStudio({
         );
       }
 
+      return image;
+    }
+
+    try {
+      const stillSources: string[] = [];
+
+      if (referencePlate) {
+        stillSources.push(referencePlate);
+      } else {
+        const prompts =
+          sceneCount >= 2
+            ? [
+                `${imagePrompt.slice(0, 900)} Opening establishing shot, wide cinematic composition, new light.`,
+                `${imagePrompt.slice(0, 900)} Second shot, closer dramatic angle, fresh depth and richer atmosphere.`,
+              ]
+            : [imagePrompt];
+
+        for (let index = 0; index < prompts.length; index += 1) {
+          stillSources.push(
+            await requestStill(prompts[index], createVideoSeed()),
+          );
+        }
+      }
+
+      const stills = await Promise.all(stillSources.map(loadStill));
+
+      if (controller.signal.aborted) return;
+
       const engine = getAmbient();
 
       engine?.pause();
 
+      const scenes: MotionScene[] = stills.map((image, index) => ({
+        image,
+        camera: index === 0 ? camera : followUpCamera(camera),
+        flip: index % 2 === 1,
+      }));
+
       const result = await recordCanvasWithAudio({
         width,
         height,
-        duration: MOTION_SCENE_SECONDS,
-        draw: createKenBurnsPainter(image, camera, width, height),
+        duration,
+        draw: createCinematicPainter(
+          scenes,
+          width,
+          height,
+          !isProActive(),
+        ),
         prepareAudio: async () => {
           if (!engine) return null;
 
@@ -1180,9 +1406,12 @@ export function VideoStudio({
         camera,
         aspect,
         provider: "omnimind-motion",
-        model: "OmniMind Motion Scene",
+        model:
+          scenes.length > 1
+            ? "OmniMind Dual-Scene Motion"
+            : "OmniMind Motion Scene",
         enhancedBy: enhancerLabel,
-        duration: MOTION_SCENE_SECONDS,
+        duration,
         hasAudio: result.hasAudio,
       });
       setAudio(motionAudio);
@@ -1204,7 +1433,7 @@ export function VideoStudio({
           : "Could not generate the motion scene. Please try again.",
       );
     } finally {
-      if (generatedImage && imageUrl) URL.revokeObjectURL(imageUrl);
+      for (const url of generatedUrls) URL.revokeObjectURL(url);
 
       if (abortRef.current === controller) abortRef.current = null;
 
@@ -1236,7 +1465,7 @@ export function VideoStudio({
                 Video Studio
               </p>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                Cinematic AI clips · 4–5s · Free Hugging Face GPU
+                Cinematic AI clips · 5s / 10s · Free Hugging Face GPU
               </p>
             </div>
           </div>
@@ -1257,7 +1486,7 @@ export function VideoStudio({
         <section className="mx-auto max-w-2xl pb-8 pt-8 text-center sm:pb-10 sm:pt-10">
           <div className="animate-fade-up inline-flex items-center gap-1.5 rounded-full border border-zinc-200/80 bg-white/70 px-3 py-1.5 text-[12px] font-semibold uppercase tracking-[0.11em] text-zinc-600 shadow-sm backdrop-blur dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-300">
             <span className="size-1.5 rounded-full bg-gradient-to-r from-cyan-500 to-violet-500" />
-            New · Text to video
+            New · Image-to-video + 10s cuts
           </div>
 
           <h1 className="animate-fade-up animation-delay-100 mt-5 text-balance text-[38px] font-semibold leading-[1.04] tracking-[-0.055em] text-zinc-950 sm:text-[50px] dark:text-white">
@@ -1268,9 +1497,10 @@ export function VideoStudio({
           </h1>
 
           <p className="animate-fade-up animation-delay-200 mx-auto mt-4 max-w-xl text-balance text-[15px] leading-relaxed text-zinc-600 sm:text-[16px] dark:text-zinc-300">
-            Turn a scene into a 4–5 second AI clip with an AI-enhanced cinema
-            prompt, a real camera move, a free Hugging Face GPU, and an optional
-            ambient soundtrack. No credits, no sign-up, one-click MP4 download.
+            Turn a scene or a reference image into a 5–10 second AI clip with an
+            AI-enhanced cinema prompt, a real camera move, a free Hugging Face
+            GPU, and an optional ambient soundtrack. No credits, no sign-up,
+            one-click MP4 download.
           </p>
         </section>
 
@@ -1666,6 +1896,58 @@ export function VideoStudio({
 
               <div>
                 <div className="mb-2 flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 text-[14px] font-semibold tracking-[-0.01em] text-zinc-700 dark:text-zinc-200">
+                    <Timer className="size-3.5" strokeWidth={1.9} />
+                    Duration
+                  </span>
+                  <span className="text-[12.5px] text-zinc-500 dark:text-zinc-400">
+                    5s or 10s · all users
+                  </span>
+                </div>
+
+                <div
+                  aria-label="Choose a video duration"
+                  className="grid grid-cols-2 gap-2.5"
+                  role="group"
+                >
+                  {VIDEO_DURATIONS.map((option) => {
+                    const isSelected = duration === option.seconds;
+
+                    return (
+                      <button
+                        aria-pressed={isSelected}
+                        className={cn(
+                          "rounded-xl border p-3 text-left transition duration-200",
+                          isSelected
+                            ? "border-amber-400/80 bg-amber-50/70 shadow-[0_0_0_3px_rgba(245,158,11,0.08)] dark:border-amber-400/50 dark:bg-amber-400/[0.08] dark:shadow-[0_0_0_3px_rgba(251,191,36,0.06)]"
+                            : "border-zinc-200/90 bg-white hover:border-zinc-300 hover:bg-zinc-50/70 dark:border-white/[0.08] dark:bg-white/[0.02] dark:hover:border-white/[0.14] dark:hover:bg-white/[0.04]",
+                        )}
+                        key={option.id}
+                        onClick={() => setDuration(option.seconds)}
+                        type="button"
+                      >
+                        <span className="flex items-center justify-between gap-1.5">
+                          <span className="text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">
+                            {option.title}
+                          </span>
+                          {isSelected ? (
+                            <Check
+                              className="size-3.5 shrink-0 text-amber-500 dark:text-amber-400"
+                              strokeWidth={2.2}
+                            />
+                          ) : null}
+                        </span>
+                        <span className="mt-0.5 block text-[11px] leading-4 text-zinc-500 dark:text-zinc-400">
+                          {option.hint}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-2 flex items-center justify-between">
                   <span className="text-[14px] font-semibold tracking-[-0.01em] text-zinc-700 dark:text-zinc-200">
                     Background audio
                   </span>
@@ -1882,15 +2164,19 @@ export function VideoStudio({
                           </div>
                           <p className="mt-1.5 text-[10.5px] font-medium leading-relaxed text-red-500/80 dark:text-red-300/70">
                             {reference
-                              ? "Animating your reference with cinematic Ken Burns motion and your soundtrack."
-                              : "Creating an HD still, then animating it with Ken Burns motion and your soundtrack."}
+                              ? "Animating your reference with multi-stage cinematic motion and your soundtrack."
+                              : duration >= 10
+                                ? "Creating two HD keyframes, then crossfading a 10s story with your soundtrack."
+                                : "Creating an HD still, then animating it with cinematic motion and your soundtrack."}
                           </p>
                         </div>
                       ) : (
                         <p className="mt-1.5 text-[10.5px] font-medium leading-relaxed text-red-500/80 dark:text-red-300/70">
                           {reference
-                            ? "GPU still busy? Animate your uploaded reference with a smooth Ken Burns move and download it with sound."
-                            : "GPU still busy? Generate an HD AI still, animate it with a smooth Ken Burns move, and download it with sound."}
+                            ? "GPU still busy? Animate your uploaded reference with cinematic motion and download it with sound."
+                            : duration >= 10
+                              ? "GPU still busy? Build a 10s two-scene crossfade from HD AI stills, with sound."
+                              : "GPU still busy? Generate an HD AI still, animate it with cinematic motion, and download it with sound."}
                         </p>
                       )}
                     </div>
@@ -1920,11 +2206,56 @@ export function VideoStudio({
                       <span>Generate AI Video</span>
                       <span className="ml-1 flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-white/70 dark:border-zinc-950/15 dark:bg-zinc-950/[0.05] dark:text-zinc-950/60">
                         <Timer className="size-3" strokeWidth={2} />
-                        ~35–50s
+                        ~{duration >= 10 ? "60–90s" : "35–50s"}
                       </span>
                     </>
                   )}
                 </button>
+
+                <button
+                  className="mt-2 flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-200/90 bg-white px-3 text-[12.5px] font-semibold text-zinc-700 transition hover:border-cyan-300 hover:bg-cyan-50/50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-zinc-200 dark:hover:border-cyan-400/40 dark:hover:bg-cyan-400/[0.06]"
+                  disabled={isMotionLoading || isLoading || !prompt.trim()}
+                  onClick={() => void generateMotionScene()}
+                  type="button"
+                >
+                  {isMotionLoading ? (
+                    <Loader2
+                      className="size-3.5 animate-spin"
+                      strokeWidth={2}
+                    />
+                  ) : (
+                    <Film className="size-3.5" strokeWidth={1.9} />
+                  )}
+                  {isMotionLoading
+                    ? `Rendering ${duration}s motion · ${Math.round(
+                        motionProgress * 100,
+                      )}%`
+                    : reference
+                      ? `Animate reference · ${duration}s`
+                      : duration >= 10
+                        ? "Instant 10s dual-scene motion"
+                        : "Instant 5s motion scene"}
+                </button>
+
+                {isMotionLoading ? (
+                  <div className="mt-2" role="status">
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200/80 dark:bg-white/[0.08]">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-cyan-500 via-sky-500 to-violet-500 transition-[width] duration-200 ease-out"
+                        style={{
+                          width: `${Math.round(motionProgress * 100)}%`,
+                        }}
+                      />
+                    </div>
+                    <p className="mt-1.5 text-[10.5px] font-medium leading-relaxed text-zinc-500 dark:text-zinc-400">
+                      {reference
+                        ? "Animating your exact reference with multi-stage camera motion, film grain, and your soundtrack."
+                        : duration >= 10
+                          ? "Generating two keyframe scenes, then crossfading them across 10 seconds with film grain and audio."
+                          : "Generating one HD keyframe, then adding cinematic camera motion and audio."}
+                    </p>
+                  </div>
+                ) : null}
 
                 {isLoading ? (
                   <div className="mt-3" role="status">
@@ -1966,7 +2297,9 @@ export function VideoStudio({
                       className="size-3.5 text-cyan-500 dark:text-cyan-400"
                       strokeWidth={2}
                     />
-                    <span>Free HF GPU · ~4.5s clip · ambient audio · MP4</span>
+                    <span>
+                      Free HF GPU · ~{duration}s clip · ambient audio · MP4
+                    </span>
                   </div>
                 )}
               </div>
@@ -2034,7 +2367,7 @@ export function VideoStudio({
                     </span>
                     <span className="max-w-[280px] text-center text-[11.5px] leading-relaxed">
                       {retryNotice ??
-                        "LTX-Video is warming up the free GPU. A 4–5 second clip usually lands in 35–50 seconds."}
+                        "LTX-Video is warming up the free GPU. A 5–10 second clip usually lands in 35–90 seconds."}
                     </span>
                   </div>
                 ) : video ? (
@@ -2182,7 +2515,7 @@ export function VideoStudio({
           <p className="flex items-center gap-1.5">
             Free HF video GPU
             <span className="size-1 rounded-full bg-zinc-300 dark:bg-zinc-700" />
-            LTX-Video · 4–5s MP4
+            LTX-Video · 5–10s MP4
           </p>
         </footer>
       </main>

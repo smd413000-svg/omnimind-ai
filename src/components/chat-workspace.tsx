@@ -474,7 +474,7 @@ const MEDIA_STUDIOS = [
     mode: "video",
     emoji: "🎬",
     title: "Video Studio",
-    description: "4–5 second cinematic clips with local ambience.",
+    description: "5–10 second cinematic clips with 2026 models and local ambience.",
   },
   {
     mode: "voice",

@@ -17,6 +17,7 @@ export type UserApiKeys = {
   groq?: string;
   hf?: string;
   openrouter?: string;
+  pollinations?: string;
   custom?: string;
   customProvider?: CustomProviderId;
   customModel?: string;
@@ -45,6 +46,7 @@ export function readUserKeys(request: Request): UserApiKeys {
     groq: clean(request.headers.get("x-user-groq-key")),
     hf: clean(request.headers.get("x-user-hf-key")),
     openrouter: clean(request.headers.get("x-user-openrouter-key")),
+    pollinations: clean(request.headers.get("x-user-pollinations-key")),
     custom: clean(request.headers.get("x-user-custom-key")),
     ...(isCustomProviderId(provider) ? { customProvider: provider } : {}),
     ...(model ? { customModel: model } : {}),
@@ -57,6 +59,7 @@ export function hasAnyUserKey(keys: UserApiKeys) {
       keys.groq ||
       keys.hf ||
       keys.openrouter ||
+      keys.pollinations ||
       keys.custom,
   );
 }

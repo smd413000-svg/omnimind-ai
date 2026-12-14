@@ -83,6 +83,14 @@ const FIELDS: {
     docs: "https://huggingface.co/settings/tokens",
     docsLabel: "Get a free HF token",
   },
+  {
+    id: "pollinations",
+    label: "Pollinations",
+    placeholder: "pk_...",
+    hint: "Unlocks Nano Banana 3 and FLUX.3 image models, full resolution, and no logo.",
+    docs: "https://pollinations.ai",
+    docsLabel: "Get a Pollinations key",
+  },
 ];
 
 export function SettingsModal({
@@ -106,6 +114,7 @@ export function SettingsModal({
       draft.groq ||
       draft.hf ||
       draft.openrouter ||
+      draft.pollinations ||
       draft.custom,
   );
   const hasSavedKeys = Boolean(
@@ -113,6 +122,7 @@ export function SettingsModal({
       savedKeys.groq ||
       savedKeys.hf ||
       savedKeys.openrouter ||
+      savedKeys.pollinations ||
       savedKeys.custom,
   );
   const selectedProvider = customProvider(draftCustom.provider);
